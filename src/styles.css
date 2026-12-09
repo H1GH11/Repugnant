@@ -1,0 +1,388 @@
+* {
+	box-sizing: border-box;
+	margin: 0;
+	padding: 0;
+	font-family: "Inter", system-ui, sans-serif;
+	user-select: none;
+}
+
+html,
+body {
+	background: transparent;
+	height: 100vh;
+	overflow: hidden;
+	padding-bottom: 10px;
+}
+
+@keyframes popupIn {
+	from {
+		opacity: 0;
+		transform: translateY(12px) scale(0.98);
+	}
+	to {
+		opacity: 1;
+		transform: translateY(0) scale(1);
+	}
+}
+
+.app {
+	/* Dark Theme */
+	--bg-app: #0f1923;
+	--bg-card: #172330;
+	--bg-card-hover: #1f2e3f;
+	--bg-icon-btn: #243447;
+	--bg-icon-hover: #334b68;
+	--bg-input: #0f1923;
+	--bg-overlay: rgba(10, 16, 23, 0.82);
+
+	--text-main: #ece8e1;
+	--text-title: #ffe9ea;
+	--text-muted: #8b9bb4;
+	--text-drag: #4b5d73;
+
+	--border-app: #b5d1f3;
+	--border-subtle: #1e2a36;
+	--border-secondary: #3b4d61;
+
+	--status-dot: #beffd6;
+	--avatar-bg: #be93cf;
+	--primary-bg: #5f8ec9;
+	--primary-border: #8ec1ff;
+	--primary-hover: #2b5b99;
+	--danger-hover: #ff5967;
+
+	background: var(--bg-app);
+	color: var(--text-main);
+	height: 100%;
+	display: flex;
+	flex-direction: column;
+	border: 1px solid var(--border-app);
+	border-radius: 10px;
+	position: relative;
+	overflow: hidden;
+
+	animation: popupIn 0.18s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+
+}
+
+
+/* Light Theme */
+.app.light {
+	--bg-app: #f3f6fa;
+	--bg-card: #ffffff;
+	--bg-card-hover: #e9f0f9;
+	--bg-icon-btn: #e4ecf5;
+	--bg-icon-hover: #d1dfef;
+	--bg-input: #ffffff;
+	--bg-overlay: rgba(20, 30, 43, 0.35);
+
+	--text-main: #182330;
+	--text-title: #1e2d3f;
+	--text-muted: #64778e;
+	--text-drag: #9aaac0;
+
+	--border-app: #9ec0ea;
+	--border-subtle: #dde5f0;
+	--border-secondary: #c2d0e2;
+
+	--status-dot: #22c55e;
+	--avatar-bg: #a87bc0;
+	--primary-bg: #4a7ec2;
+	--primary-border: #76a6e3;
+	--primary-hover: #3567a8;
+	--danger-hover: #e54857;
+}
+
+.header {
+	padding: 14px 16px;
+	display: flex;
+	justify-content: space-between;
+	align-items: center;
+	border-bottom: 1px solid var(--border-subtle);
+	cursor: grab;
+}
+
+.header-left {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+
+.title {
+	font-size: 12px;
+	font-weight: 700;
+	letter-spacing: 1.5px;
+	color: var(--text-title);
+}
+
+.status-dot {
+	width: 8px;
+	height: 8px;
+	border-radius: 50%;
+	background: var(--status-dot);
+}
+
+.theme-btn {
+	background: var(--bg-icon-btn);
+	border: none;
+	color: var(--text-main);
+	width: 26px;
+	height: 26px;
+	border-radius: 6px;
+	cursor: pointer;
+	font-size: 13px;
+	display: grid;
+	place-items: center;
+	transition: background 0.15s;
+}
+
+.theme-btn:hover {
+	background: var(--bg-icon-hover);
+}
+
+.account-list {
+	flex: 1;
+	padding: 12px;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	overflow-y: auto;
+}
+
+.account-card {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	padding: 10px 12px;
+	background: var(--bg-card);
+	border: 1px solid var(--border-subtle);
+	border-radius: 8px;
+	color: inherit;
+	cursor: pointer;
+	transition: background 0.15s, border-color 0.15s, opacity 0.15s;
+}
+
+.account-card:hover {
+	background: var(--bg-card-hover);
+	border-color: var(--border-app);
+}
+
+.account-card.active {
+	border-color: var(--status-dot);
+	background: var(--bg-card-hover);
+}
+
+.account-card.active .tag {
+	color: var(--status-dot);
+	font-weight: 600;
+}
+
+.account-card.dragging {
+	opacity: 0.4;
+	border-style: dashed;
+}
+
+.account-card.drag-over {
+	border-top: 2px solid var(--border-app);
+}
+
+.drag-handle {
+	color: var(--text-drag);
+	font-size: 14px;
+	cursor: grab;
+	padding-right: 2px;
+}
+
+.avatar {
+	width: 32px;
+	height: 32px;
+	border-radius: 6px;
+	background: var(--avatar-bg);
+	color: #ffffff;
+	display: grid;
+	place-items: center;
+	font-weight: 700;
+	flex-shrink: 0;
+}
+
+.info {
+	flex: 1;
+	display: flex;
+	flex-direction: column;
+	overflow: hidden;
+}
+
+.name {
+	font-size: 14px;
+	font-weight: 600;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.tag {
+	font-size: 11px;
+	color: var(--text-muted);
+}
+
+/* Rename & Delete buttons */
+.card-actions {
+	display: flex;
+	gap: 4px;
+	opacity: 0;
+	transition: opacity 0.15s;
+}
+
+.account-card:hover .card-actions {
+	opacity: 1;
+}
+
+.icon-btn {
+	background: var(--bg-icon-btn);
+	border: none;
+	color: var(--text-muted);
+	width: 24px;
+	height: 24px;
+	border-radius: 4px;
+	cursor: pointer;
+	font-size: 12px;
+	display: grid;
+	place-items: center;
+}
+
+.icon-btn:hover {
+	background: var(--bg-icon-hover);
+	color: var(--text-main);
+}
+
+.icon-btn.delete:hover {
+	background: var(--danger-hover);
+	color: #fff;
+}
+
+/* Footer */
+.footer {
+	padding: 12px;
+	border-top: 1px solid var(--border-subtle);
+	display: flex;
+	gap: 8px;
+}
+
+.footer-btn {
+	flex: 1;
+	padding: 9px 10px;
+	border-radius: 8px;
+	font-size: 12px;
+	font-weight: 600;
+	cursor: pointer;
+	transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+
+.footer-btn.primary {
+	background: var(--primary-bg);
+	border: 1px solid var(--primary-border);
+	color: #fff;
+}
+
+.footer-btn.primary:hover {
+	background: var(--primary-hover);
+}
+
+.footer-btn.secondary {
+	background: transparent;
+	border: 1px solid var(--border-secondary);
+	color: var(--text-muted);
+}
+
+.footer-btn.secondary:hover {
+	border-color: var(--text-main);
+	color: var(--text-main);
+}
+
+/* Toast Notification */
+.toast {
+	position: absolute;
+	bottom: 62px;
+	left: 12px;
+	right: 12px;
+	background: var(--bg-card-hover);
+	border: 1px solid var(--border-app);
+	color: var(--text-main);
+	padding: 8px 12px;
+	border-radius: 6px;
+	font-size: 12px;
+	text-align: center;
+	z-index: 10;
+}
+
+/* Custom Modal */
+.modal-overlay {
+	position: absolute;
+	inset: 0;
+	background: var(--bg-overlay);
+	display: grid;
+	place-items: center;
+	padding: 16px;
+	z-index: 20;
+}
+
+.modal {
+	width: 100%;
+	background: var(--bg-card);
+	border: 1px solid var(--border-subtle);
+	border-radius: 10px;
+	padding: 16px;
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+}
+
+.modal h3 {
+	font-size: 14px;
+	font-weight: 600;
+}
+
+.modal input {
+	width: 100%;
+	padding: 8px 10px;
+	border-radius: 6px;
+	border: 1px solid var(--border-secondary);
+	background: var(--bg-input);
+	color: var(--text-main);
+	font-size: 13px;
+	outline: none;
+	user-select: text;
+}
+
+.modal input:focus {
+	border-color: var(--border-app);
+}
+
+.modal-actions {
+	display: flex;
+	justify-content: flex-end;
+	gap: 8px;
+}
+
+.modal-btn {
+	padding: 6px 12px;
+	border-radius: 6px;
+	border: none;
+	font-size: 12px;
+	font-weight: 600;
+	cursor: pointer;
+}
+
+.modal-btn.cancel {
+	background: var(--bg-icon-btn);
+	color: var(--text-muted);
+}
+
+.modal-btn.confirm {
+	background: var(--primary-bg);
+	color: #fff;
+}
+
+.hidden {
+	display: none !important;
+}

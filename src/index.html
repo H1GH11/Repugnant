@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+	<meta charset="UTF-8" />
+	<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+	<link rel="stylesheet" href="styles.css" />
+	<link rel="preconnect" href="https://fonts.googleapis.com" />
+	<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+	<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap" rel="stylesheet" />
+	<title>Repugnant</title>
+</head>
+<body>
+	<div class="app">
+		<header class="header" data-tauri-drag-region>
+			<div class="header-left">
+				<span class="title">Repugnant</span>
+				<span class="status-dot"></span>
+			</div>
+			<button id="theme-toggle" class="theme-btn" title="Toggle Light/Dark Mode">☀</button>
+		</header>
+
+		<main class="account-list" id="account-list"></main>
+
+		<div id="toast" class="toast hidden"></div>
+
+		<footer class="footer">
+			<button id="add-btn" class="footer-btn primary">+ Save Session</button>
+			<button id="new-login-btn" class="footer-btn secondary">New Login</button>
+		</footer>
+
+		<!-- Custom modal avoids native prompt() stealing window focus -->
+		<div id="modal-overlay" class="modal-overlay hidden">
+			<div class="modal">
+				<h3 id="modal-title">Save Session</h3>
+				<input id="modal-input" type="text" placeholder="Account name (e.g. Main)" autocomplete="off" />
+				<div class="modal-actions">
+					<button id="modal-cancel" class="modal-btn cancel">Cancel</button>
+					<button id="modal-confirm" class="modal-btn confirm">Save</button>
+				</div>
+			</div>
+		</div>
+	</div>
+
+	<script src="main.js"></script>
+</body>
+</html>
