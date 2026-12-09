@@ -8,6 +8,24 @@ A lightweight Windows system tray app for fast Riot Client account switching, bu
 - **Vanguard-Safe:** Only swaps session files while Riot Client is closed—never touches `vgc.exe` or game memory.
 - **Quick-Switch Tray Menu:** Right-click the tray icon to switch accounts without opening the popup UI.
 
+## Usage
+
+### 1. Save Your First Account
+1. Log into Riot client with **"Stay signed in"** checked.
+2. Left-click the **Repugnant** icon in your Windows system tray.
+3. Click **+ Save Session**, enter a name (e.g., `Main Account`), and save.
+
+### 2. Add Additional Accounts
+> **Important:** Never click **"Sign Out"** inside the Riot Client—doing so revokes your saved session token.
+
+1. Click **New Login** in Repugnant to safely clear the active session and open a fresh Riot login screen.
+2. Log into your alt with **"Stay signed in"** checked.
+3. Click **+ Save Session** and give it a name.
+
+### 3. Switch & Manage Accounts
+* **Popup UI:** Left-click the tray icon and click any account card to switch.
+* **Quick-Switch:** Right-click the tray icon and select an account directly from the menu.
+
 ## Build from Source
 1. Install [Node.js](https://nodejs.org/) and [Rust](https://rustup.rs/).
 2. Run:
