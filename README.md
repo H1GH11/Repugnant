@@ -32,8 +32,3 @@ A lightweight Windows system tray app for fast Riot Client account switching, bu
    ```powershell
    npm install
    npm run tauri build
-
-   ## Code Signing Policy
-Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
-- **Committers & Approvers:** `H1GH11`
-- **Artifacts signed:** Release binaries built via GitHub Actions from tagged releases (`v*`).
