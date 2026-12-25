@@ -1,6 +1,6 @@
 [package]
 name = "repugnant"
-version = "0.1.0"
+version = "0.2.0"
 description = "Lightweight Windows tray app for quick Riot Client account switching"
 authors = ["you"]
 edition = "2024"
