@@ -5,9 +5,11 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::ptr;
 use std::slice;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Mutex;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+use serde_json::{json, Value};
 use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
@@ -22,15 +24,21 @@ use windows_sys::Win32::Security::Cryptography::{
 // Prevents black console windows from flashing when running taskkill
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 const TRAY_ID: &str = "main-tray";
+const DPAPI_MAGIC: &[u8] = b"RPGNT1\0";
+const BLUR_TOGGLE_DEBOUNCE: Duration = Duration::from_millis(300);
 
 // Guards against premature blur-destroy while the taskbar still holds focus on spawn
 static WINDOW_HAS_FOCUSED: AtomicBool = AtomicBool::new(false);
+// Prevents a tray click from immediately reopening the popup right after blur destroyed it
+static LAST_BLUR_DESTROY: Mutex<Option<Instant>> = Mutex::new(None);
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 // --- Windows DPAPI Encryption ---
 
 fn dpapi_encrypt(data: &[u8]) -> Result<Vec<u8>, String> {
+    let len = u32::try_from(data.len()).map_err(|_| "Data too large to encrypt.".to_string())?;
     let mut in_blob = CRYPT_INTEGER_BLOB {
-        cbData: data.len() as u32,
+        cbData: len,
         pbData: data.as_ptr() as *mut u8,
     };
     let mut out_blob = CRYPT_INTEGER_BLOB {
@@ -62,8 +70,9 @@ fn dpapi_encrypt(data: &[u8]) -> Result<Vec<u8>, String> {
 }
 
 fn dpapi_decrypt(data: &[u8]) -> Result<Vec<u8>, String> {
+    let len = u32::try_from(data.len()).map_err(|_| "Data too large to decrypt.".to_string())?;
     let mut in_blob = CRYPT_INTEGER_BLOB {
-        cbData: data.len() as u32,
+        cbData: len,
         pbData: data.as_ptr() as *mut u8,
     };
     let mut out_blob = CRYPT_INTEGER_BLOB {
@@ -94,32 +103,314 @@ fn dpapi_decrypt(data: &[u8]) -> Result<Vec<u8>, String> {
     Ok(decrypted)
 }
 
-fn save_encrypted_profile(source_yaml: &Path, target_profile: &Path) -> Result<(), String> {
-    let raw = fs::read(source_yaml).map_err(|e| format!("Failed to read Riot YAML: {}", e))?;
-    let encrypted = dpapi_encrypt(&raw)?;
-    fs::write(target_profile, encrypted).map_err(|e| format!("Failed to write profile: {}", e))
+fn unique_temp_path(target: &Path) -> Result<PathBuf, String> {
+    let parent = target
+        .parent()
+        .ok_or_else(|| "Target path has no parent directory.".to_string())?;
+    let file_name = target
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("file");
+    let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    Ok(parent.join(format!(".{}.{}.{}.tmp", file_name, std::process::id(), seq)))
+}
+
+fn write_atomic(target: &Path, data: &[u8]) -> Result<(), String> {
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("Failed to create directory: {}", e))?;
+    }
+    let tmp_path = unique_temp_path(target)?;
+    if let Err(e) = fs::write(&tmp_path, data) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("Failed to write temporary file: {}", e));
+    }
+    if let Err(e) = fs::rename(&tmp_path, target) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("Failed to finalize write: {}", e));
+    }
+    Ok(())
+}
+
+fn rename_case_only(old_path: &Path, new_path: &Path) -> Result<(), String> {
+    let tmp_path = unique_temp_path(old_path)?;
+    fs::rename(old_path, &tmp_path).map_err(|e| format!("Failed to rename: {}", e))?;
+    if let Err(e) = fs::rename(&tmp_path, new_path) {
+        let _ = fs::rename(&tmp_path, old_path);
+        return Err(format!("Failed to rename: {}", e));
+    }
+    Ok(())
+}
+
+fn looks_like_plaintext_yaml(bytes: &[u8]) -> bool {
+    if bytes.is_empty() || bytes.contains(&0) {
+        return false;
+    }
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return false;
+    };
+    text.contains(':')
+        && text
+            .chars()
+            .all(|c| !c.is_control() || matches!(c, '\n' | '\r' | '\t'))
+}
+
+fn save_encrypted_bytes(raw: &[u8], target_profile: &Path) -> Result<(), String> {
+    let encrypted = dpapi_encrypt(raw)?;
+    let mut payload = Vec::with_capacity(DPAPI_MAGIC.len() + encrypted.len());
+    payload.extend_from_slice(DPAPI_MAGIC);
+    payload.extend_from_slice(&encrypted);
+    write_atomic(target_profile, &payload)
 }
 
 fn load_decrypted_profile(profile_path: &Path) -> Result<Vec<u8>, String> {
     let raw = fs::read(profile_path).map_err(|e| format!("Failed to read profile: {}", e))?;
-    // Fall back to plaintext for backwards compatibility with unencrypted profiles
-    Ok(dpapi_decrypt(&raw).unwrap_or(raw))
+    if let Some(ciphertext) = raw.strip_prefix(DPAPI_MAGIC) {
+        return dpapi_decrypt(ciphertext).map_err(|_| {
+            "Failed to decrypt saved profile. It may be corrupted or encrypted by a different Windows user.".into()
+        });
+    }
+
+    // Backwards compatibility for legacy unheadered DPAPI or plaintext profiles
+    match dpapi_decrypt(&raw) {
+        Ok(decrypted) => Ok(decrypted),
+        Err(_) if looks_like_plaintext_yaml(&raw) => Ok(raw),
+        Err(_) => Err(
+            "Failed to decrypt saved profile. It may be corrupted or encrypted by a different Windows user.".into(),
+        ),
+    }
+}
+
+// --- Riot YAML Session Inspection ---
+
+fn unquote_yaml_scalar(value: &str) -> &str {
+    let trimmed = value.trim();
+    if trimmed.len() >= 2
+        && ((trimmed.starts_with('"') && trimmed.ends_with('"'))
+            || (trimmed.starts_with('\'') && trimmed.ends_with('\'')))
+    {
+        &trimmed[1..trimmed.len() - 1]
+    } else {
+        trimmed
+    }
+}
+
+fn parse_persist_cookies(yaml: &str) -> Vec<(String, String)> {
+    let mut cookies = Vec::new();
+    let mut persist_indent: Option<usize> = None;
+    let mut cookies_indent: Option<usize> = None;
+    let mut item_indent: Option<usize> = None;
+    let mut cur_name: Option<String> = None;
+    let mut cur_value: Option<String> = None;
+
+    let flush_cookie = |name: &mut Option<String>,
+                        value: &mut Option<String>,
+                        out: &mut Vec<(String, String)>| {
+        if let Some(n) = name.take() {
+            if !n.is_empty() {
+                out.push((n, value.take().unwrap_or_default()));
+                return;
+            }
+        }
+        value.take();
+    };
+
+    for raw_line in yaml.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let indent = raw_line.len() - raw_line.trim_start_matches([' ', '\t']).len();
+
+        if let Some(p_ind) = persist_indent {
+            if indent <= p_ind {
+                flush_cookie(&mut cur_name, &mut cur_value, &mut cookies);
+                persist_indent = None;
+                cookies_indent = None;
+                item_indent = None;
+            }
+        }
+
+        if let Some(c_ind) = cookies_indent {
+            if indent < c_ind || (indent == c_ind && !trimmed.starts_with('-')) {
+                flush_cookie(&mut cur_name, &mut cur_value, &mut cookies);
+                cookies_indent = None;
+                item_indent = None;
+            }
+        }
+
+        if persist_indent.is_none() {
+            if let Some(rest) = trimmed.strip_prefix("persist:") {
+                if rest.trim().is_empty() {
+                    persist_indent = Some(indent);
+                }
+            }
+            continue;
+        }
+
+        if cookies_indent.is_none() {
+            if let Some(rest) = trimmed.strip_prefix("cookies:") {
+                if rest.trim().is_empty() {
+                    cookies_indent = Some(indent);
+                }
+            }
+            continue;
+        }
+
+        let kv_line = if let Some(after_dash) = trimmed.strip_prefix('-') {
+            if after_dash.is_empty() || after_dash.starts_with([' ', '\t']) {
+                let starts_new_item = item_indent.is_none_or(|i_ind| indent <= i_ind);
+                if starts_new_item {
+                    flush_cookie(&mut cur_name, &mut cur_value, &mut cookies);
+                    item_indent = Some(indent);
+                }
+                after_dash.trim()
+            } else {
+                trimmed
+            }
+        } else {
+            trimmed
+        };
+
+        if item_indent.is_some() {
+            if let Some((key, val)) = kv_line.split_once(':') {
+                match key.trim() {
+                    "name" => cur_name = Some(unquote_yaml_scalar(val).to_string()),
+                    "value" => cur_value = Some(unquote_yaml_scalar(val).to_string()),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    flush_cookie(&mut cur_name, &mut cur_value, &mut cookies);
+    cookies
+}
+
+fn extract_cookie_value(yaml: &str, cookie_name: &str) -> Option<String> {
+    parse_persist_cookies(yaml)
+        .into_iter()
+        .find(|(name, value)| name == cookie_name && !value.is_empty())
+        .map(|(_, value)| value)
+}
+
+fn has_persisted_session(yaml_bytes: &[u8]) -> bool {
+    if yaml_bytes.is_empty() || yaml_bytes.contains(&0) {
+        return false;
+    }
+    let Ok(yaml) = std::str::from_utf8(yaml_bytes) else {
+        return false;
+    };
+    extract_cookie_value(yaml, "ssid").is_some()
+}
+
+fn should_backup_active_session(new_bytes: &[u8], existing_profile: &Path) -> bool {
+    if !has_persisted_session(new_bytes) {
+        return false;
+    }
+    let Ok(old_bytes) = load_decrypted_profile(existing_profile) else {
+        return false;
+    };
+    if let (Ok(old_yaml), Ok(new_yaml)) = (
+        std::str::from_utf8(&old_bytes),
+        std::str::from_utf8(new_bytes),
+    ) {
+        if let (Some(old_sub), Some(new_sub)) = (
+            extract_cookie_value(old_yaml, "sub"),
+            extract_cookie_value(new_yaml, "sub"),
+        ) {
+            if old_sub != new_sub {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 // --- Path & Profile Helpers ---
+
+fn is_windows_reserved_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name).to_ascii_uppercase();
+    matches!(
+        stem.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
 
 fn sanitize_alias(raw: &str) -> Result<String, String> {
     let cleaned: String = raw
         .trim()
         .chars()
-        .filter(|c| !matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+        .filter(|c| {
+            !c.is_control()
+                && !matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+        })
         .collect();
 
-    let cleaned = cleaned.trim_end_matches(['.', ' ']).to_string();
-    if cleaned.is_empty() {
+    let cleaned = cleaned.trim().trim_end_matches(['.', ' ']).to_string();
+    if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
         return Err("Account name cannot be empty or contain only invalid characters.".into());
     }
+    if is_windows_reserved_name(&cleaned) {
+        return Err(format!("'{}' is a reserved Windows name.", cleaned));
+    }
     Ok(cleaned)
+}
+
+fn resolve_profile_path(dir: &Path, alias: &str) -> Result<PathBuf, String> {
+    if alias.is_empty()
+        || alias == "."
+        || alias == ".."
+        || alias.chars().any(|c| {
+            c.is_control()
+                || matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+        })
+    {
+        return Err("Invalid account name.".into());
+    }
+    if is_windows_reserved_name(alias) {
+        return Err(format!("'{}' is a reserved Windows name.", alias));
+    }
+    let path = dir.join(format!("{}.yaml", alias));
+    if path.parent() != Some(dir) {
+        return Err("Invalid account path.".into());
+    }
+    Ok(path)
+}
+
+fn find_existing_profile_stem(dir: &Path, target_alias: &str) -> Option<String> {
+    let entries = fs::read_dir(dir).ok()?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|s| s.to_str()) == Some("yaml") {
+            if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                if stem.eq_ignore_ascii_case(target_alias) {
+                    return Some(stem.to_string());
+                }
+            }
+        }
+    }
+    None
 }
 
 fn get_app_data_dir() -> Result<PathBuf, String> {
@@ -150,7 +441,7 @@ fn read_active_account() -> Option<String> {
 fn write_active_account(alias: Option<&str>) {
     if let Ok(path) = get_active_marker_path() {
         match alias {
-            Some(name) => { let _ = fs::write(path, name); }
+            Some(name) => { let _ = write_atomic(&path, name.as_bytes()); }
             None => { let _ = fs::remove_file(path); }
         }
     }
@@ -204,15 +495,18 @@ fn kill_riot_processes() {
 }
 
 /// Saves the live Riot YAML back over the currently active profile to keep rotated tokens fresh.
+/// Refuses to overwrite if the live file lacks a persisted session or belongs to another account.
 fn backup_active_session(riot_yaml: &Path, skip_alias: Option<&str>) {
-    if !riot_yaml.exists() {
+    let Ok(live_bytes) = fs::read(riot_yaml) else {
         return;
-    }
+    };
     if let (Some(current), Ok(profiles_dir)) = (read_active_account(), get_profiles_dir()) {
         if skip_alias != Some(current.as_str()) {
-            let current_profile = profiles_dir.join(format!("{}.yaml", current));
-            if current_profile.exists() {
-                let _ = save_encrypted_profile(riot_yaml, &current_profile);
+            let Ok(current_profile) = resolve_profile_path(&profiles_dir, &current) else {
+                return;
+            };
+            if current_profile.exists() && should_backup_active_session(&live_bytes, &current_profile) {
+                let _ = save_encrypted_bytes(&live_bytes, &current_profile);
             }
         }
     }
@@ -271,14 +565,32 @@ fn refresh_tray_menu(app: &AppHandle) {
     }
 }
 
+fn clear_last_blur_destroy() {
+    if let Ok(mut guard) = LAST_BLUR_DESTROY.lock() {
+        *guard = None;
+    }
+}
+
+fn was_recently_dismissed_by_blur() -> bool {
+    if let Ok(mut guard) = LAST_BLUR_DESTROY.lock() {
+        if let Some(at) = guard.take() {
+            return at.elapsed() < BLUR_TOGGLE_DEBOUNCE;
+        }
+    }
+    false
+}
+
 /// Creates the WebView on demand and destroys it when closed to keep idle RAM minimal.
 fn toggle_popup_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
+        WINDOW_HAS_FOCUSED.store(false, Ordering::SeqCst);
+        clear_last_blur_destroy();
         let _ = window.destroy();
         return;
     }
 
     WINDOW_HAS_FOCUSED.store(false, Ordering::SeqCst);
+    clear_last_blur_destroy();
 
     if let Ok(window) = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
         .title("repugnant")
@@ -301,9 +613,16 @@ fn toggle_popup_window(app: &AppHandle) {
 // --- Core Switch Logic ---
 
 fn switch_account_internal(alias: &str) -> Result<String, String> {
-    let target_profile = get_profiles_dir()?.join(format!("{}.yaml", alias));
+    let dir = get_profiles_dir()?;
+    let target_profile = resolve_profile_path(&dir, alias)?;
     if !target_profile.exists() {
         return Err(format!("Saved profile '{}' does not exist.", alias));
+    }
+
+    // Decrypt and validate BEFORE killing Riot Client so a corrupt profile never closes an active game
+    let decrypted_yaml = load_decrypted_profile(&target_profile)?;
+    if decrypted_yaml.is_empty() {
+        return Err(format!("Saved profile '{}' is empty.", alias));
     }
 
     let riot_yaml = get_riot_settings_path()?;
@@ -312,8 +631,7 @@ fn switch_account_internal(alias: &str) -> Result<String, String> {
     kill_riot_processes();
     backup_active_session(&riot_yaml, Some(alias));
 
-    let decrypted_yaml = load_decrypted_profile(&target_profile)?;
-    fs::write(&riot_yaml, decrypted_yaml)
+    write_atomic(&riot_yaml, &decrypted_yaml)
         .map_err(|e| format!("Failed to swap session file: {}", e))?;
 
     write_active_account(Some(alias));
@@ -338,19 +656,53 @@ fn list_accounts() -> Result<Vec<String>, String> {
 }
 
 #[tauri::command]
-fn save_account(app: AppHandle, alias: String) -> Result<String, String> {
+fn save_account(app: AppHandle, alias: String, overwrite: Option<bool>) -> Result<Value, String> {
     let safe_alias = sanitize_alias(&alias)?;
+    let dir = get_profiles_dir()?;
+    let existing = find_existing_profile_stem(&dir, &safe_alias);
+
+    if let Some(ref existing_alias) = existing {
+        if !overwrite.unwrap_or(false) {
+            return Ok(json!({
+                "status": "exists",
+                "alias": safe_alias,
+                "existingAlias": existing_alias,
+            }));
+        }
+    }
+
     let riot_yaml = get_riot_settings_path()?;
     if !riot_yaml.exists() {
         return Err("No active Riot session found. Log in with 'Stay signed in' first.".into());
     }
 
-    let target_path = get_profiles_dir()?.join(format!("{}.yaml", safe_alias));
-    save_encrypted_profile(&riot_yaml, &target_path)?;
+    let raw = fs::read(&riot_yaml).map_err(|e| format!("Failed to read Riot YAML: {}", e))?;
+    let target_path = resolve_profile_path(&dir, &safe_alias)?;
+    save_encrypted_bytes(&raw, &target_path)?;
+
+    // Align file casing on NTFS when overwriting an existing profile with different casing
+    if let Some(ref existing_alias) = existing {
+        if existing_alias != &safe_alias {
+            if let Ok(old_path) = resolve_profile_path(&dir, existing_alias) {
+                let _ = rename_case_only(&old_path, &target_path);
+            }
+        }
+    }
+
+    let warning = if !has_persisted_session(&raw) {
+        Some("No 'Stay signed in' token detected. Make sure 'Stay signed in' was checked in Riot Client.")
+    } else {
+        None
+    };
 
     write_active_account(Some(&safe_alias));
     refresh_tray_menu(&app);
-    Ok(format!("Saved encrypted session as '{}'", safe_alias))
+    Ok(json!({
+        "status": "saved",
+        "alias": safe_alias,
+        "message": format!("Saved encrypted session as '{}'", safe_alias),
+        "warning": warning,
+    }))
 }
 
 #[tauri::command]
@@ -383,32 +735,42 @@ fn new_login(app: AppHandle) -> Result<String, String> {
 }
 
 #[tauri::command]
-fn rename_account(app: AppHandle, old_alias: String, new_alias: String) -> Result<String, String> {
+fn rename_account(app: AppHandle, old_alias: String, new_alias: String) -> Result<Value, String> {
     let safe_new = sanitize_alias(&new_alias)?;
     let dir = get_profiles_dir()?;
-    let old_path = dir.join(format!("{}.yaml", old_alias));
-    let new_path = dir.join(format!("{}.yaml", safe_new));
+    let old_path = resolve_profile_path(&dir, &old_alias)?;
+    let new_path = resolve_profile_path(&dir, &safe_new)?;
 
     if !old_path.exists() {
         return Err(format!("Profile '{}' not found.", old_alias));
     }
-    if new_path.exists() {
-        return Err(format!("A profile named '{}' already exists.", safe_new));
-    }
 
-    fs::rename(&old_path, &new_path).map_err(|e| format!("Failed to rename: {}", e))?;
+    if old_alias != safe_new {
+        if old_alias.eq_ignore_ascii_case(&safe_new) {
+            rename_case_only(&old_path, &new_path)?;
+        } else {
+            if new_path.exists() {
+                return Err(format!("A profile named '{}' already exists.", safe_new));
+            }
+            fs::rename(&old_path, &new_path).map_err(|e| format!("Failed to rename: {}", e))?;
+        }
+    }
 
     if read_active_account().as_deref() == Some(&old_alias) {
         write_active_account(Some(&safe_new));
     }
 
     refresh_tray_menu(&app);
-    Ok(format!("Renamed '{}' to '{}'", old_alias, safe_new))
+    Ok(json!({
+        "alias": safe_new,
+        "message": format!("Renamed '{}' to '{}'", old_alias, safe_new),
+    }))
 }
 
 #[tauri::command]
 fn delete_account(app: AppHandle, alias: String) -> Result<String, String> {
-    let path = get_profiles_dir()?.join(format!("{}.yaml", alias));
+    let dir = get_profiles_dir()?;
+    let path = resolve_profile_path(&dir, &alias)?;
     if path.exists() {
         fs::remove_file(&path).map_err(|e| format!("Failed to delete: {}", e))?;
     }
@@ -455,6 +817,9 @@ pub fn run() {
                         ..
                     } = event
                     {
+                        if was_recently_dismissed_by_blur() {
+                            return;
+                        }
                         let app_handle = tray.app_handle().clone();
                         let handle = app_handle.clone();
                         let _ = app_handle.run_on_main_thread(move || {
@@ -476,6 +841,10 @@ pub fn run() {
             }
             WindowEvent::Focused(false) => {
                 if WINDOW_HAS_FOCUSED.load(Ordering::SeqCst) {
+                    WINDOW_HAS_FOCUSED.store(false, Ordering::SeqCst);
+                    if let Ok(mut guard) = LAST_BLUR_DESTROY.lock() {
+                        *guard = Some(Instant::now());
+                    }
                     let _ = window.destroy();
                 }
             }
@@ -501,4 +870,183 @@ pub fn run() {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn make_temp_dir(label: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = env::temp_dir().join(format!(
+            "repugnant_test_{}_{}_{}",
+            label,
+            std::process::id(),
+            nanos
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn sanitize_alias_filters_and_rejects_reserved() {
+        assert_eq!(sanitize_alias("  Main/Alt  ").unwrap(), "MainAlt");
+        assert_eq!(sanitize_alias("Acc... ").unwrap(), "Acc");
+        assert_eq!(sanitize_alias("A\0B\nC").unwrap(), "ABC");
+        assert!(sanitize_alias("   ").is_err());
+        assert!(sanitize_alias("///").is_err());
+        assert!(sanitize_alias("..").is_err());
+        assert!(sanitize_alias("CON").is_err());
+        assert!(sanitize_alias("nul.yaml").is_err());
+        assert!(sanitize_alias("com1").is_err());
+    }
+
+    #[test]
+    fn resolve_profile_path_blocks_traversal() {
+        let dir = make_temp_dir("paths");
+        let ok = resolve_profile_path(&dir, "Main Account").unwrap();
+        assert_eq!(ok.parent(), Some(dir.as_path()));
+        assert!(resolve_profile_path(&dir, "").is_err());
+        assert!(resolve_profile_path(&dir, "..").is_err());
+        assert!(resolve_profile_path(&dir, "../other").is_err());
+        assert!(resolve_profile_path(&dir, "sub\\acc").is_err());
+        assert!(resolve_profile_path(&dir, "sub/acc").is_err());
+        assert!(resolve_profile_path(&dir, "CON").is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dpapi_round_trip_and_corruption_handling() {
+        let dir = make_temp_dir("dpapi");
+        let profile = dir.join("Main.yaml");
+        let yaml = b"riot-login:\n  persist:\n    session:\n      cookies:\n        - name: \"ssid\"\n          value: \"token123\"\n";
+
+        save_encrypted_bytes(yaml, &profile).unwrap();
+        let disk = fs::read(&profile).unwrap();
+        assert!(disk.starts_with(DPAPI_MAGIC));
+        assert_eq!(load_decrypted_profile(&profile).unwrap(), yaml);
+
+        // Corrupted magic-headered file must error instead of returning ciphertext
+        let corrupt = dir.join("Corrupt.yaml");
+        let mut bad = DPAPI_MAGIC.to_vec();
+        bad.extend_from_slice(&[0xDE, 0xAD, 0xBE, 0xEF, 0x00, 0xFF]);
+        fs::write(&corrupt, &bad).unwrap();
+        assert!(load_decrypted_profile(&corrupt).is_err());
+
+        // Legacy plaintext YAML stays readable
+        let legacy_plain = dir.join("LegacyPlain.yaml");
+        fs::write(&legacy_plain, yaml).unwrap();
+        assert_eq!(load_decrypted_profile(&legacy_plain).unwrap(), yaml);
+
+        // Corrupt legacy binary (unheadered non-YAML) must error
+        let legacy_bad = dir.join("LegacyBad.yaml");
+        fs::write(&legacy_bad, [0xFF, 0xFE, 0x00, 0x01, 0x80, 0x99]).unwrap();
+        assert!(load_decrypted_profile(&legacy_bad).is_err());
+
+        // Legacy unheadered DPAPI profile still decrypts
+        let legacy_dpapi = dir.join("LegacyDpapi.yaml");
+        let raw_ct = dpapi_encrypt(yaml).unwrap();
+        fs::write(&legacy_dpapi, raw_ct).unwrap();
+        assert_eq!(load_decrypted_profile(&legacy_dpapi).unwrap(), yaml);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn yaml_session_detection_and_backup_guard() {
+        let dir = make_temp_dir("backup");
+        let profile = dir.join("Main.yaml");
+
+        let account_a = br#"
+private-settings:
+  riot-login:
+    persist:
+      session:
+        cookies:
+          - name: "ssid"
+            value: "token-a"
+          - value: "uuid-a"
+            name: 'sub'
+"#;
+        let account_a_rotated = br#"
+private-settings:
+  riot-login:
+    persist:
+      session:
+        cookies:
+          - name: ssid
+            value: token-a-2
+          - name: sub
+            value: uuid-a
+"#;
+        let account_b = br#"
+private-settings:
+  riot-login:
+    persist:
+      session:
+        cookies:
+          - name: "ssid"
+            value: "token-b"
+          - name: "sub"
+            value: "uuid-b"
+"#;
+        let signed_out = br#"
+private-settings:
+  riot-login:
+    persist:
+      session:
+        cookies: []
+"#;
+        let only_tdid = br#"
+private-settings:
+  riot-login:
+    persist:
+      session:
+        cookies:
+          - name: "tdid"
+            value: "device-id"
+"#;
+        let empty_ssid = br#"
+private-settings:
+  riot-login:
+    persist:
+      session:
+        cookies:
+          - name: "ssid"
+            value: ""
+"#;
+
+        assert!(has_persisted_session(account_a));
+        assert!(has_persisted_session(account_a_rotated));
+        assert!(!has_persisted_session(signed_out));
+        assert!(!has_persisted_session(only_tdid));
+        assert!(!has_persisted_session(empty_ssid));
+
+        save_encrypted_bytes(account_a, &profile).unwrap();
+        assert!(should_backup_active_session(account_a_rotated, &profile));
+        assert!(!should_backup_active_session(account_b, &profile));
+        assert!(!should_backup_active_session(signed_out, &profile));
+        assert!(!should_backup_active_session(only_tdid, &profile));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn case_only_rename_preserves_content_and_updates_stem() {
+        let dir = make_temp_dir("caserename");
+        let old_path = dir.join("main.yaml");
+        let new_path = dir.join("Main.yaml");
+        let data = b"test: value\n";
+        fs::write(&old_path, data).unwrap();
+
+        rename_case_only(&old_path, &new_path).unwrap();
+        assert_eq!(find_existing_profile_stem(&dir, "main").as_deref(), Some("Main"));
+        assert_eq!(fs::read(&new_path).unwrap(), data);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

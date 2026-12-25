@@ -18,11 +18,12 @@ let draggedAlias = null;
 
 // --- UI Helpers ---
 
-function showToast(msg) {
+function showToast(msg, { duration = 2500, isWarning = false } = {}) {
   toastEl.textContent = msg;
+  toastEl.classList.toggle("warning", isWarning);
   toastEl.classList.remove("hidden");
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => toastEl.classList.add("hidden"), 2500);
+  toastTimer = setTimeout(() => toastEl.classList.add("hidden"), duration);
 }
 
 function applyTheme(theme) {
@@ -32,10 +33,17 @@ function applyTheme(theme) {
   localStorage.setItem("theme", theme);
 }
 
-function openModal({ title, defaultValue = "", confirmText = "Save", showInput = true }) {
+function openModal({
+  title,
+  defaultValue = "",
+  confirmText = "Save",
+  showInput = true,
+  destructive = false,
+}) {
   return new Promise((resolve) => {
     modalTitle.textContent = title;
     modalConfirm.textContent = confirmText;
+    modalConfirm.classList.toggle("danger", destructive);
     modalInput.value = defaultValue;
     modalInput.classList.toggle("hidden", !showInput);
     modalOverlay.classList.remove("hidden");
@@ -43,22 +51,45 @@ function openModal({ title, defaultValue = "", confirmText = "Save", showInput =
     if (showInput) {
       modalInput.focus();
       modalInput.select();
+    } else if (destructive) {
+      modalCancel.focus();
+    } else {
+      modalConfirm.focus();
     }
+
+    const onKeyDown = (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        cleanup(null);
+      } else if (e.key === "Enter") {
+        if (showInput && e.target === modalInput) {
+          e.preventDefault();
+          cleanup(modalInput.value.trim());
+        } else if (!showInput && document.activeElement !== modalCancel) {
+          e.preventDefault();
+          cleanup(true);
+        }
+      }
+    };
+
+    const onOverlayClick = (e) => {
+      if (e.target === modalOverlay) cleanup(null);
+    };
 
     const cleanup = (result) => {
       modalOverlay.classList.add("hidden");
+      modalConfirm.classList.remove("danger");
       modalConfirm.onclick = null;
       modalCancel.onclick = null;
-      modalInput.onkeydown = null;
+      modalOverlay.removeEventListener("click", onOverlayClick);
+      document.removeEventListener("keydown", onKeyDown);
       resolve(result);
     };
 
+    document.addEventListener("keydown", onKeyDown);
+    modalOverlay.addEventListener("click", onOverlayClick);
     modalConfirm.onclick = () => cleanup(showInput ? modalInput.value.trim() : true);
     modalCancel.onclick = () => cleanup(null);
-    modalInput.onkeydown = (e) => {
-      if (e.key === "Enter") cleanup(modalInput.value.trim());
-      if (e.key === "Escape") cleanup(null);
-    };
   });
 }
 
@@ -121,8 +152,9 @@ function createAccountCard(alias, isActive) {
     if (!newAlias || newAlias === alias) return;
 
     try {
-      await invoke("rename_account", { oldAlias: alias, newAlias });
-      saveOrder(getSavedOrder().map((item) => (item === alias ? newAlias : item)));
+      const res = await invoke("rename_account", { oldAlias: alias, newAlias });
+      const savedAlias = res.alias || newAlias;
+      saveOrder(getSavedOrder().map((item) => (item === alias ? savedAlias : item)));
       await loadAccounts();
     } catch (err) {
       showToast(String(err));
@@ -135,6 +167,7 @@ function createAccountCard(alias, isActive) {
       title: `Delete "${alias}"?`,
       confirmText: "Delete",
       showInput: false,
+      destructive: true,
     });
     if (!confirmed) return;
 
@@ -233,8 +266,27 @@ addBtn.addEventListener("click", async () => {
   if (!alias) return;
 
   try {
-    await invoke("save_account", { alias });
-    showToast(`Saved '${alias}'`);
+    let res = await invoke("save_account", { alias, overwrite: false });
+    if (res.status === "exists") {
+      const existing = res.existingAlias || res.alias || alias;
+      const confirmed = await openModal({
+        title: `Overwrite "${existing}"?`,
+        confirmText: "Overwrite",
+        showInput: false,
+        destructive: true,
+      });
+      if (!confirmed) return;
+      res = await invoke("save_account", { alias: res.alias || alias, overwrite: true });
+      if (existing !== res.alias) {
+        saveOrder(getSavedOrder().map((item) => (item === existing ? res.alias : item)));
+      }
+    }
+
+    if (res.warning) {
+      showToast(`Saved '${res.alias}' — ${res.warning}`, { duration: 5000, isWarning: true });
+    } else {
+      showToast(`Saved '${res.alias}'`);
+    }
     await loadAccounts();
   } catch (err) {
     showToast(String(err));

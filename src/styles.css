@@ -315,6 +315,10 @@ body {
 	z-index: 10;
 }
 
+.toast.warning {
+	border-color: #f59e0b;
+}
+
 /* Custom Modal */
 .modal-overlay {
 	position: absolute;
@@ -380,6 +384,11 @@ body {
 
 .modal-btn.confirm {
 	background: var(--primary-bg);
+	color: #fff;
+}
+
+.modal-btn.confirm.danger {
+	background: var(--danger-hover);
 	color: #fff;
 }
 
