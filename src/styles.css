@@ -34,15 +34,20 @@ body {
 	--bg-icon-hover: #334b68;
 	--bg-input: #0f1923;
 	--bg-overlay: rgba(10, 16, 23, 0.82);
+	--bg-badge: #243447;
+	--bg-banner: rgba(245, 158, 11, 0.14);
 
 	--text-main: #ece8e1;
 	--text-title: #ffe9ea;
 	--text-muted: #8b9bb4;
 	--text-drag: #4b5d73;
+	--text-badge: #b5d1f3;
+	--text-warning: #fbbf24;
 
 	--border-app: #b5d1f3;
 	--border-subtle: #1e2a36;
 	--border-secondary: #3b4d61;
+	--border-warning: rgba(245, 158, 11, 0.45);
 
 	--status-dot: #beffd6;
 	--avatar-bg: #be93cf;
@@ -50,6 +55,9 @@ body {
 	--primary-border: #8ec1ff;
 	--primary-hover: #2b5b99;
 	--danger-hover: #ff5967;
+	--focus-ring: #8ec1ff;
+	--scrollbar-thumb: #2b3d52;
+	--scrollbar-thumb-hover: #3c536e;
 
 	background: var(--bg-app);
 	color: var(--text-main);
@@ -62,9 +70,7 @@ body {
 	overflow: hidden;
 
 	animation: popupIn 0.18s cubic-bezier(0.16, 1, 0.3, 1) forwards;
-
 }
-
 
 /* Light Theme */
 .app.light {
@@ -75,15 +81,20 @@ body {
 	--bg-icon-hover: #d1dfef;
 	--bg-input: #ffffff;
 	--bg-overlay: rgba(20, 30, 43, 0.35);
+	--bg-badge: #e4ecf5;
+	--bg-banner: rgba(245, 158, 11, 0.14);
 
 	--text-main: #182330;
 	--text-title: #1e2d3f;
 	--text-muted: #64778e;
 	--text-drag: #9aaac0;
+	--text-badge: #2b5b99;
+	--text-warning: #92400e;
 
 	--border-app: #9ec0ea;
 	--border-subtle: #dde5f0;
 	--border-secondary: #c2d0e2;
+	--border-warning: rgba(217, 119, 6, 0.45);
 
 	--status-dot: #22c55e;
 	--avatar-bg: #a87bc0;
@@ -91,21 +102,36 @@ body {
 	--primary-border: #76a6e3;
 	--primary-hover: #3567a8;
 	--danger-hover: #e54857;
+	--focus-ring: #3567a8;
+	--scrollbar-thumb: #c2d0e2;
+	--scrollbar-thumb-hover: #9eb3cc;
+}
+
+:focus-visible {
+	outline: 2px solid var(--focus-ring);
+	outline-offset: 2px;
 }
 
 .header {
-	padding: 14px 16px;
+	padding: 12px 14px;
 	display: flex;
 	justify-content: space-between;
 	align-items: center;
 	border-bottom: 1px solid var(--border-subtle);
 	cursor: grab;
+	flex-shrink: 0;
 }
 
 .header-left {
 	display: flex;
 	align-items: center;
 	gap: 8px;
+}
+
+.header-actions {
+	display: flex;
+	align-items: center;
+	gap: 6px;
 }
 
 .title {
@@ -130,7 +156,6 @@ body {
 	height: 26px;
 	border-radius: 6px;
 	cursor: pointer;
-	font-size: 13px;
 	display: grid;
 	place-items: center;
 	transition: background 0.15s;
@@ -138,6 +163,42 @@ body {
 
 .theme-btn:hover {
 	background: var(--bg-icon-hover);
+}
+
+.unsaved-banner {
+	margin: 10px 12px 0;
+	padding: 8px 10px;
+	border-radius: 8px;
+	background: var(--bg-banner);
+	border: 1px solid var(--border-warning);
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	flex-shrink: 0;
+}
+
+.unsaved-text {
+	font-size: 11px;
+	font-weight: 600;
+	color: var(--text-warning);
+}
+
+.banner-btn {
+	background: var(--primary-bg);
+	border: 1px solid var(--primary-border);
+	color: #fff;
+	font-size: 11px;
+	font-weight: 600;
+	padding: 4px 10px;
+	border-radius: 5px;
+	cursor: pointer;
+	flex-shrink: 0;
+	transition: background 0.15s;
+}
+
+.banner-btn:hover {
+	background: var(--primary-hover);
 }
 
 .account-list {
@@ -149,8 +210,26 @@ body {
 	overflow-y: auto;
 }
 
+.account-list::-webkit-scrollbar {
+	width: 6px;
+}
+
+.account-list::-webkit-scrollbar-track {
+	background: transparent;
+}
+
+.account-list::-webkit-scrollbar-thumb {
+	background: var(--scrollbar-thumb);
+	border-radius: 999px;
+}
+
+.account-list::-webkit-scrollbar-thumb:hover {
+	background: var(--scrollbar-thumb-hover);
+}
+
 .app.busy .account-list,
-.app.busy .footer {
+.app.busy .footer,
+.app.busy .unsaved-banner {
 	pointer-events: none;
 	opacity: 0.65;
 }
@@ -201,9 +280,10 @@ body {
 
 .drag-handle {
 	color: var(--text-drag);
-	font-size: 14px;
 	cursor: grab;
-	padding-right: 2px;
+	display: grid;
+	place-items: center;
+	flex-shrink: 0;
 }
 
 .avatar {
@@ -222,7 +302,15 @@ body {
 	flex: 1;
 	display: flex;
 	flex-direction: column;
+	gap: 2px;
 	overflow: hidden;
+}
+
+.name-row {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	min-width: 0;
 }
 
 .name {
@@ -233,12 +321,26 @@ body {
 	text-overflow: ellipsis;
 }
 
+.meta-badge {
+	font-size: 10px;
+	font-weight: 600;
+	padding: 1px 6px;
+	border-radius: 999px;
+	background: var(--bg-badge);
+	color: var(--text-badge);
+	white-space: nowrap;
+	flex-shrink: 0;
+}
+
 .tag {
 	font-size: 11px;
 	color: var(--text-muted);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
 }
 
-/* Rename & Delete buttons */
+/* Edit & Delete buttons */
 .card-actions {
 	display: flex;
 	gap: 4px;
@@ -246,7 +348,8 @@ body {
 	transition: opacity 0.15s;
 }
 
-.account-card:hover .card-actions {
+.account-card:hover .card-actions,
+.account-card:focus-within .card-actions {
 	opacity: 1;
 }
 
@@ -258,9 +361,9 @@ body {
 	height: 24px;
 	border-radius: 4px;
 	cursor: pointer;
-	font-size: 12px;
 	display: grid;
 	place-items: center;
+	transition: background 0.15s, color 0.15s;
 }
 
 .icon-btn:hover {
@@ -279,6 +382,7 @@ body {
 	border-top: 1px solid var(--border-subtle);
 	display: flex;
 	gap: 8px;
+	flex-shrink: 0;
 }
 
 .footer-btn {
@@ -315,7 +419,7 @@ body {
 /* Toast Notification */
 .toast {
 	position: absolute;
-	bottom: 62px;
+	bottom: 70px;
 	left: 12px;
 	right: 12px;
 	background: var(--bg-card-hover);
@@ -325,6 +429,7 @@ body {
 	border-radius: 6px;
 	font-size: 12px;
 	text-align: center;
+	box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25);
 	z-index: 10;
 }
 
@@ -365,7 +470,21 @@ body {
 	color: var(--text-muted);
 }
 
-.modal input {
+.modal-fields,
+.modal-meta-fields {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+.field-label {
+	font-size: 11px;
+	font-weight: 600;
+	color: var(--text-muted);
+}
+
+.modal input,
+.modal select {
 	width: 100%;
 	padding: 8px 10px;
 	border-radius: 6px;
@@ -377,7 +496,8 @@ body {
 	user-select: text;
 }
 
-.modal input:focus {
+.modal input:focus,
+.modal select:focus {
 	border-color: var(--border-app);
 }
 
@@ -401,9 +521,18 @@ body {
 	color: var(--text-muted);
 }
 
+.modal-btn.cancel:hover {
+	background: var(--bg-icon-hover);
+	color: var(--text-main);
+}
+
 .modal-btn.confirm {
 	background: var(--primary-bg);
 	color: #fff;
+}
+
+.modal-btn.confirm:hover {
+	background: var(--primary-hover);
 }
 
 .modal-btn.confirm.danger {

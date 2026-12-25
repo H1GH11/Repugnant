@@ -4,19 +4,46 @@ const appEl = document.querySelector(".app");
 const listEl = document.getElementById("account-list");
 const addBtn = document.getElementById("add-btn");
 const newLoginBtn = document.getElementById("new-login-btn");
+const folderBtn = document.getElementById("folder-btn");
 const themeBtn = document.getElementById("theme-toggle");
+const unsavedBanner = document.getElementById("unsaved-banner");
+const unsavedSaveBtn = document.getElementById("unsaved-save-btn");
 const toastEl = document.getElementById("toast");
 
 const modalOverlay = document.getElementById("modal-overlay");
 const modalTitle = document.getElementById("modal-title");
 const modalDescription = document.getElementById("modal-description");
+const modalFields = document.getElementById("modal-fields");
+const modalMetaFields = document.getElementById("modal-meta-fields");
 const modalInput = document.getElementById("modal-input");
+const modalTagInput = document.getElementById("modal-tag-input");
+const modalGameSelect = document.getElementById("modal-game-select");
 const modalCancel = document.getElementById("modal-cancel");
 const modalConfirm = document.getElementById("modal-confirm");
+
+const THEME_CYCLE = ["system", "light", "dark"];
+const GAME_SHORT_LABELS = {
+  valorant: "VAL",
+  league_of_legends: "LoL",
+};
+
+const ICONS = {
+  system: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect><line x1="8" y1="21" x2="16" y2="21"></line><line x1="12" y1="17" x2="12" y2="21"></line></svg>`,
+  light: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line></svg>`,
+  dark: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>`,
+  drag: `<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="9" cy="6" r="1.8"></circle><circle cx="15" cy="6" r="1.8"></circle><circle cx="9" cy="12" r="1.8"></circle><circle cx="15" cy="12" r="1.8"></circle><circle cx="9" cy="18" r="1.8"></circle><circle cx="15" cy="18" r="1.8"></circle></svg>`,
+  edit: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"></path><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path></svg>`,
+  close: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>`,
+};
+
+const systemLightQuery = window.matchMedia("(prefers-color-scheme: light)");
 
 let toastTimer;
 let draggedAlias = null;
 let isBusy = false;
+let currentThemePref = "system";
+let currentAccounts = [];
+let didMigrateLegacyPrefs = false;
 
 // --- UI Helpers ---
 
@@ -33,19 +60,50 @@ function showToast(msg, { duration = 2500, isWarning = false } = {}) {
   toastTimer = setTimeout(() => toastEl.classList.add("hidden"), duration);
 }
 
-function applyTheme(theme) {
-  const isLight = theme === "light";
+function formatRelativeTime(unixSecs) {
+  if (!unixSecs) return "";
+  const delta = Math.max(0, Math.floor(Date.now() / 1000) - unixSecs);
+  if (delta < 60) return "Just now";
+  if (delta < 3600) return `${Math.floor(delta / 60)}m ago`;
+  if (delta < 86400) return `${Math.floor(delta / 3600)}h ago`;
+  const days = Math.floor(delta / 86400);
+  return `${days}d ago`;
+}
+
+function applyTheme(pref) {
+  currentThemePref = THEME_CYCLE.includes(pref) ? pref : "system";
+  const isLight =
+    currentThemePref === "light" ||
+    (currentThemePref === "system" && systemLightQuery.matches);
+
   appEl.classList.toggle("light", isLight);
-  themeBtn.textContent = isLight ? "☾" : "☀";
-  localStorage.setItem("theme", theme);
+  themeBtn.innerHTML = ICONS[currentThemePref];
+
+  const label =
+    currentThemePref.charAt(0).toUpperCase() + currentThemePref.slice(1);
+  themeBtn.title = `Theme: ${label} (click to cycle)`;
+  themeBtn.setAttribute("aria-label", `Theme: ${label}`);
+}
+
+systemLightQuery.addEventListener("change", () => {
+  if (currentThemePref === "system") {
+    applyTheme("system");
+  }
+});
+
+function isModalOpen() {
+  return !modalOverlay.classList.contains("hidden");
 }
 
 function openModal({
   title,
   description = "",
   defaultValue = "",
+  tagValue = "",
+  gameValue = "none",
   confirmText = "Save",
   showInput = true,
+  showMeta = false,
   destructive = false,
 }) {
   return new Promise((resolve) => {
@@ -54,8 +112,12 @@ function openModal({
     modalDescription.classList.toggle("hidden", !description);
     modalConfirm.textContent = confirmText;
     modalConfirm.classList.toggle("danger", destructive);
+
+    modalFields.classList.toggle("hidden", !showInput);
+    modalMetaFields.classList.toggle("hidden", !showMeta);
     modalInput.value = defaultValue;
-    modalInput.classList.toggle("hidden", !showInput);
+    modalTagInput.value = tagValue || "";
+    modalGameSelect.value = gameValue || "none";
     modalOverlay.classList.remove("hidden");
 
     if (showInput) {
@@ -67,14 +129,26 @@ function openModal({
       modalConfirm.focus();
     }
 
+    const getResult = () => {
+      if (!showInput) return true;
+      if (showMeta) {
+        return {
+          name: modalInput.value.trim(),
+          tag: modalTagInput.value.trim(),
+          autoLaunchGame: modalGameSelect.value,
+        };
+      }
+      return modalInput.value.trim();
+    };
+
     const onKeyDown = (e) => {
       if (e.key === "Escape") {
         e.preventDefault();
         cleanup(null);
       } else if (e.key === "Enter") {
-        if (showInput && e.target === modalInput) {
+        if (showInput && (e.target === modalInput || e.target === modalTagInput)) {
           e.preventDefault();
-          cleanup(modalInput.value.trim());
+          cleanup(getResult());
         } else if (!showInput && document.activeElement !== modalCancel) {
           e.preventDefault();
           cleanup(true);
@@ -98,99 +172,197 @@ function openModal({
 
     document.addEventListener("keydown", onKeyDown);
     modalOverlay.addEventListener("click", onOverlayClick);
-    modalConfirm.onclick = () => cleanup(showInput ? modalInput.value.trim() : true);
+    modalConfirm.onclick = () => cleanup(getResult());
     modalCancel.onclick = () => cleanup(null);
   });
 }
 
-// --- Card Order Persistence ---
+// --- Legacy localStorage Migration ---
 
-function getSavedOrder() {
+async function migrateLegacyLocalStorage(state) {
+  if (didMigrateLegacyPrefs) return false;
+  didMigrateLegacyPrefs = true;
+
+  let changed = false;
+  const legacyOrderRaw = localStorage.getItem("accountOrder");
+  if ((!state.accountOrder || state.accountOrder.length === 0) && legacyOrderRaw) {
+    try {
+      const legacyOrder = JSON.parse(legacyOrderRaw);
+      if (Array.isArray(legacyOrder) && legacyOrder.length > 0) {
+        await invoke("set_account_order", { order: legacyOrder });
+        changed = true;
+      }
+    } catch {
+      // Ignore malformed legacy data
+    }
+    localStorage.removeItem("accountOrder");
+  }
+
+  const legacyTheme = localStorage.getItem("theme");
+  if (state.theme === "system" && (legacyTheme === "light" || legacyTheme === "dark")) {
+    await invoke("set_theme", { theme: legacyTheme });
+    applyTheme(legacyTheme);
+    changed = true;
+    localStorage.removeItem("theme");
+  }
+
+  return changed;
+}
+
+// --- Actions ---
+
+async function promptSaveSession() {
+  if (isBusy) return;
+  const alias = await openModal({ title: "Save Current Session", confirmText: "Save" });
+  if (!alias) return;
+
   try {
-    return JSON.parse(localStorage.getItem("accountOrder") || "[]");
-  } catch {
-    return [];
+    let res = await invoke("save_account", { alias, overwrite: false });
+    if (res.status === "exists") {
+      const existing = res.existingAlias || res.alias || alias;
+      const confirmed = await openModal({
+        title: `Overwrite "${existing}"?`,
+        description: "This will replace the saved session token for this account.",
+        confirmText: "Overwrite",
+        showInput: false,
+        destructive: true,
+      });
+      if (!confirmed) return;
+      res = await invoke("save_account", { alias: res.alias || alias, overwrite: true });
+    }
+
+    if (res.warning) {
+      showToast(`Saved '${res.alias}' — ${res.warning}`, { duration: 5000, isWarning: true });
+    } else {
+      showToast(`Saved '${res.alias}'`);
+    }
+    await loadAccounts();
+  } catch (err) {
+    showToast(String(err), { duration: 4000, isWarning: true });
   }
 }
 
-function saveOrder(order) {
-  localStorage.setItem("accountOrder", JSON.stringify(order));
+async function triggerSwitch(alias) {
+  if (isBusy) return;
+  setBusy(true);
+  try {
+    showToast(`Switching to ${alias}...`, { duration: 10000 });
+    let res = await invoke("switch_account", { alias, force: false });
+    if (res.status === "game_running") {
+      setBusy(false);
+      const games = (res.games || []).join(", ");
+      const confirmed = await openModal({
+        title: "Game Currently Running",
+        description: `${games} is running. Switching now will force-close it and could cause an AFK or dodge penalty.`,
+        confirmText: "Close & Switch",
+        showInput: false,
+        destructive: true,
+      });
+      if (!confirmed) {
+        showToast("Switch cancelled");
+        return;
+      }
+      setBusy(true);
+      showToast(`Closing game & switching to ${alias}...`, { duration: 10000 });
+      res = await invoke("switch_account", { alias, force: true });
+    }
+    showToast(res.message || `Switched to '${alias}'`);
+    await loadAccounts();
+  } catch (err) {
+    showToast(String(err), { duration: 5000, isWarning: true });
+  } finally {
+    setBusy(false);
+  }
 }
 
 // --- Account List Rendering ---
 
-function createAccountCard(alias, isActive) {
+function buildSubtitle(account) {
+  const parts = [];
+  parts.push(account.isActive ? "Active session" : "Click to switch");
+
+  const rel = formatRelativeTime(account.lastUsed);
+  if (rel) parts.push(rel);
+
+  const gameShort = GAME_SHORT_LABELS[account.autoLaunchGame];
+  if (gameShort) parts.push(`Launches ${gameShort}`);
+
+  return parts.join(" · ");
+}
+
+function createAccountCard(account, index) {
+  const { alias, isActive, tag, autoLaunchGame } = account;
+
   const card = document.createElement("div");
   card.className = `account-card${isActive ? " active" : ""}`;
   card.draggable = true;
   card.dataset.alias = alias;
+  card.tabIndex = 0;
+  card.setAttribute("role", "button");
+  card.setAttribute("aria-label", `Switch to ${alias}`);
 
   card.innerHTML = `
-    <span class="drag-handle" title="Drag to reorder">⋮⋮</span>
-    <div class="avatar"></div>
+    <span class="drag-handle" title="Drag to reorder" aria-hidden="true">${ICONS.drag}</span>
+    <div class="avatar" aria-hidden="true"></div>
     <div class="info">
-      <span class="name"></span>
+      <div class="name-row">
+        <span class="name"></span>
+      </div>
       <span class="tag"></span>
     </div>
     <div class="card-actions">
-      <button class="icon-btn rename" title="Rename">✎</button>
-      <button class="icon-btn delete" title="Delete">✕</button>
+      <button class="icon-btn edit" title="Edit account" aria-label="Edit account">${ICONS.edit}</button>
+      <button class="icon-btn delete" title="Delete account" aria-label="Delete account">${ICONS.close}</button>
     </div>
   `;
 
   card.querySelector(".avatar").textContent = alias[0].toUpperCase();
   card.querySelector(".name").textContent = alias;
-  card.querySelector(".tag").textContent = isActive ? "Active session" : "Click to switch";
 
-  card.addEventListener("click", async () => {
-    if (isBusy) return;
-    setBusy(true);
-    try {
-      showToast(`Switching to ${alias}...`, { duration: 10000 });
-      let res = await invoke("switch_account", { alias, force: false });
-      if (res.status === "game_running") {
-        setBusy(false);
-        const games = (res.games || []).join(", ");
-        const confirmed = await openModal({
-          title: "Game Currently Running",
-          description: `${games} is running. Switching now will force-close it and could cause an AFK or dodge penalty.`,
-          confirmText: "Close & Switch",
-          showInput: false,
-          destructive: true,
-        });
-        if (!confirmed) {
-          showToast("Switch cancelled");
-          return;
-        }
-        setBusy(true);
-        showToast(`Closing game & switching to ${alias}...`, { duration: 10000 });
-        res = await invoke("switch_account", { alias, force: true });
-      }
-      showToast(res.message || `Switched to '${alias}'`);
-      await loadAccounts();
-    } catch (err) {
-      showToast(String(err), { duration: 5000, isWarning: true });
-    } finally {
-      setBusy(false);
+  if (tag) {
+    const badge = document.createElement("span");
+    badge.className = "meta-badge";
+    badge.textContent = tag;
+    card.querySelector(".name-row").appendChild(badge);
+  }
+
+  const subtitle = card.querySelector(".tag");
+  subtitle.textContent = buildSubtitle(account);
+  if (index < 9) {
+    card.title = `Press ${index + 1} to quick-switch`;
+  }
+
+  card.addEventListener("click", () => triggerSwitch(alias));
+  card.addEventListener("keydown", (e) => {
+    if (e.target === card && (e.key === "Enter" || e.key === " ")) {
+      e.preventDefault();
+      triggerSwitch(alias);
     }
   });
 
-  card.querySelector(".rename").addEventListener("click", async (e) => {
+  card.querySelector(".edit").addEventListener("click", async (e) => {
     e.stopPropagation();
-    const newAlias = await openModal({
-      title: `Rename "${alias}"`,
+    const result = await openModal({
+      title: `Edit "${alias}"`,
       defaultValue: alias,
-      confirmText: "Rename",
+      tagValue: tag || "",
+      gameValue: autoLaunchGame || "none",
+      confirmText: "Save",
+      showMeta: true,
     });
-    if (!newAlias || newAlias === alias) return;
+    if (!result || !result.name) return;
 
     try {
-      const res = await invoke("rename_account", { oldAlias: alias, newAlias });
-      const savedAlias = res.alias || newAlias;
-      saveOrder(getSavedOrder().map((item) => (item === alias ? savedAlias : item)));
+      const res = await invoke("update_account", {
+        oldAlias: alias,
+        newAlias: result.name,
+        tag: result.tag || null,
+        autoLaunchGame: result.autoLaunchGame,
+      });
+      showToast(res.message || `Updated '${res.alias}'`);
       await loadAccounts();
     } catch (err) {
-      showToast(String(err));
+      showToast(String(err), { duration: 4000, isWarning: true });
     }
   });
 
@@ -198,6 +370,7 @@ function createAccountCard(alias, isActive) {
     e.stopPropagation();
     const confirmed = await openModal({
       title: `Delete "${alias}"?`,
+      description: "This removes the saved session file from your PC. It does not delete your Riot account.",
       confirmText: "Delete",
       showInput: false,
       destructive: true,
@@ -208,11 +381,11 @@ function createAccountCard(alias, isActive) {
       await invoke("delete_account", { alias });
       await loadAccounts();
     } catch (err) {
-      showToast(String(err));
+      showToast(String(err), { duration: 4000, isWarning: true });
     }
   });
 
-  // Drag-and-drop reordering
+  // Drag-and-drop reordering synced to config.json (and the tray menu)
   card.addEventListener("dragstart", () => {
     draggedAlias = alias;
     card.classList.add("dragging");
@@ -232,20 +405,25 @@ function createAccountCard(alias, isActive) {
 
   card.addEventListener("dragleave", () => card.classList.remove("drag-over"));
 
-  card.addEventListener("drop", (e) => {
+  card.addEventListener("drop", async (e) => {
     e.preventDefault();
     card.classList.remove("drag-over");
     if (!draggedAlias || draggedAlias === alias) return;
 
-    const order = getSavedOrder();
+    const order = currentAccounts.map((a) => a.alias);
     const fromIdx = order.indexOf(draggedAlias);
     const toIdx = order.indexOf(alias);
     if (fromIdx === -1 || toIdx === -1) return;
 
     order.splice(fromIdx, 1);
     order.splice(toIdx, 0, draggedAlias);
-    saveOrder(order);
-    loadAccounts();
+
+    try {
+      await invoke("set_account_order", { order });
+      await loadAccounts();
+    } catch (err) {
+      showToast(String(err), { duration: 4000, isWarning: true });
+    }
   });
 
   return card;
@@ -253,25 +431,18 @@ function createAccountCard(alias, isActive) {
 
 async function loadAccounts() {
   try {
-    const [accounts, activeAccount] = await Promise.all([
-      invoke("list_accounts"),
-      invoke("get_active_account"),
-    ]);
+    let state = await invoke("get_state");
+    if (await migrateLegacyLocalStorage(state)) {
+      state = await invoke("get_state");
+    }
 
-    const savedOrder = getSavedOrder();
-    accounts.sort((a, b) => {
-      const idxA = savedOrder.indexOf(a);
-      const idxB = savedOrder.indexOf(b);
-      if (idxA === -1 && idxB === -1) return a.localeCompare(b);
-      if (idxA === -1) return 1;
-      if (idxB === -1) return -1;
-      return idxA - idxB;
-    });
+    applyTheme(state.theme || "system");
+    unsavedBanner.classList.toggle("hidden", !state.hasUnsavedSession);
 
-    saveOrder(accounts);
+    currentAccounts = state.accounts || [];
     listEl.innerHTML = "";
 
-    if (accounts.length === 0) {
+    if (currentAccounts.length === 0) {
       const empty = document.createElement("p");
       empty.className = "empty-state";
       empty.textContent = "No saved accounts yet.";
@@ -280,54 +451,38 @@ async function loadAccounts() {
     }
 
     const fragment = document.createDocumentFragment();
-    accounts.forEach((alias) => {
-      fragment.appendChild(createAccountCard(alias, alias === activeAccount));
+    currentAccounts.forEach((account, index) => {
+      fragment.appendChild(createAccountCard(account, index));
     });
     listEl.appendChild(fragment);
   } catch {
-    showToast("Failed to load accounts");
+    showToast("Failed to load accounts", { duration: 4000, isWarning: true });
   }
 }
 
 // --- Event Wiring & Init ---
 
-applyTheme(localStorage.getItem("theme") || "dark");
-
-themeBtn.addEventListener("click", () => {
-  applyTheme(appEl.classList.contains("light") ? "dark" : "light");
-});
-
-addBtn.addEventListener("click", async () => {
-  const alias = await openModal({ title: "Save Current Session", confirmText: "Save" });
-  if (!alias) return;
-
+themeBtn.addEventListener("click", async () => {
+  const nextIdx = (THEME_CYCLE.indexOf(currentThemePref) + 1) % THEME_CYCLE.length;
+  const nextTheme = THEME_CYCLE[nextIdx];
+  applyTheme(nextTheme);
   try {
-    let res = await invoke("save_account", { alias, overwrite: false });
-    if (res.status === "exists") {
-      const existing = res.existingAlias || res.alias || alias;
-      const confirmed = await openModal({
-        title: `Overwrite "${existing}"?`,
-        confirmText: "Overwrite",
-        showInput: false,
-        destructive: true,
-      });
-      if (!confirmed) return;
-      res = await invoke("save_account", { alias: res.alias || alias, overwrite: true });
-      if (existing !== res.alias) {
-        saveOrder(getSavedOrder().map((item) => (item === existing ? res.alias : item)));
-      }
-    }
-
-    if (res.warning) {
-      showToast(`Saved '${res.alias}' — ${res.warning}`, { duration: 5000, isWarning: true });
-    } else {
-      showToast(`Saved '${res.alias}'`);
-    }
-    await loadAccounts();
-  } catch (err) {
-    showToast(String(err));
+    await invoke("set_theme", { theme: nextTheme });
+  } catch {
+    // Keep visual change even if persistence fails
   }
 });
+
+folderBtn.addEventListener("click", async () => {
+  try {
+    await invoke("open_profiles_folder");
+  } catch (err) {
+    showToast(String(err), { duration: 4000, isWarning: true });
+  }
+});
+
+addBtn.addEventListener("click", promptSaveSession);
+unsavedSaveBtn.addEventListener("click", promptSaveSession);
 
 newLoginBtn.addEventListener("click", async () => {
   if (isBusy) return;
@@ -362,4 +517,28 @@ newLoginBtn.addEventListener("click", async () => {
   }
 });
 
+// Popup-level keyboard shortcuts: Escape closes popup, 1-9 quick-switch
+document.addEventListener("keydown", (e) => {
+  if (isModalOpen()) return;
+
+  if (e.key === "Escape") {
+    e.preventDefault();
+    invoke("close_popup");
+    return;
+  }
+
+  const tag = document.activeElement?.tagName;
+  if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
+  if (e.ctrlKey || e.altKey || e.metaKey) return;
+
+  if (e.key >= "1" && e.key <= "9") {
+    const idx = Number(e.key) - 1;
+    if (idx < currentAccounts.length) {
+      e.preventDefault();
+      triggerSwitch(currentAccounts[idx].alias);
+    }
+  }
+});
+
+applyTheme("system");
 loadAccounts();
