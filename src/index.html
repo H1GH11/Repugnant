@@ -11,14 +11,26 @@
 		<header class="header" data-tauri-drag-region>
 			<div class="header-left">
 				<span class="title">Repugnant</span>
-				<span class="status-dot"></span>
+				<span class="status-dot" aria-hidden="true"></span>
 			</div>
-			<button id="theme-toggle" class="theme-btn" title="Toggle Light/Dark Mode">☀</button>
+			<div class="header-actions">
+				<button id="folder-btn" class="theme-btn" title="Open Profiles Folder" aria-label="Open Profiles Folder">
+					<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+						<path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
+					</svg>
+				</button>
+				<button id="theme-toggle" class="theme-btn" title="Theme: System" aria-label="Toggle Theme"></button>
+			</div>
 		</header>
 
-		<main class="account-list" id="account-list"></main>
+		<div id="unsaved-banner" class="unsaved-banner hidden">
+			<span class="unsaved-text">Current Riot session isn't saved</span>
+			<button id="unsaved-save-btn" class="banner-btn">Save</button>
+		</div>
 
-		<div id="toast" class="toast hidden"></div>
+		<main class="account-list" id="account-list" aria-label="Saved accounts"></main>
+
+		<div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
 		<footer class="footer">
 			<button id="add-btn" class="footer-btn primary">+ Save Session</button>
@@ -26,11 +38,26 @@
 		</footer>
 
 		<!-- Custom modal avoids native prompt() stealing window focus -->
-		<div id="modal-overlay" class="modal-overlay hidden">
+		<div id="modal-overlay" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title">
 			<div class="modal">
 				<h3 id="modal-title">Save Session</h3>
 				<p id="modal-description" class="modal-description hidden"></p>
-				<input id="modal-input" type="text" placeholder="Account name (e.g. Main)" autocomplete="off" />
+				<div id="modal-fields" class="modal-fields hidden">
+					<label class="field-label" for="modal-input">Account name</label>
+					<input id="modal-input" type="text" placeholder="Account name (e.g. Main)" autocomplete="off" />
+
+					<div id="modal-meta-fields" class="modal-meta-fields hidden">
+						<label class="field-label" for="modal-tag-input">Tag (optional)</label>
+						<input id="modal-tag-input" type="text" maxlength="16" placeholder="e.g. Main, Ranked, Alt" autocomplete="off" />
+
+						<label class="field-label" for="modal-game-select">Auto-launch game</label>
+						<select id="modal-game-select">
+							<option value="none">Riot Client only</option>
+							<option value="valorant">VALORANT</option>
+							<option value="league_of_legends">League of Legends</option>
+						</select>
+					</div>
+				</div>
 				<div class="modal-actions">
 					<button id="modal-cancel" class="modal-btn cancel">Cancel</button>
 					<button id="modal-confirm" class="modal-btn confirm">Save</button>
