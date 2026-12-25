@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::env;
 use std::fs;
 use std::os::windows::process::CommandExt;
@@ -20,18 +21,78 @@ use windows_sys::Win32::Foundation::LocalFree;
 use windows_sys::Win32::Security::Cryptography::{
     CryptProtectData, CryptUnprotectData, CRYPT_INTEGER_BLOB,
 };
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    MessageBoxW, MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MB_TOPMOST,
+};
 
-// Prevents black console windows from flashing when running taskkill
+// Prevents black console windows from flashing when running taskkill / tasklist
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 const TRAY_ID: &str = "main-tray";
 const DPAPI_MAGIC: &[u8] = b"RPGNT1\0";
 const BLUR_TOGGLE_DEBOUNCE: Duration = Duration::from_millis(300);
+const PROCESS_EXIT_TIMEOUT: Duration = Duration::from_secs(5);
+const PROCESS_POLL_INTERVAL: Duration = Duration::from_millis(150);
+const MAX_ALIAS_LEN: usize = 64;
+
+// Intentionally excludes vgc.exe / vgtray.exe (Vanguard) so a PC reboot is never required
+const RIOT_PROCESSES: [&str; 9] = [
+    "RiotClientServices.exe",
+    "RiotClientUx.exe",
+    "RiotClientUxRender.exe",
+    "RiotClientCrashHandler.exe",
+    "LeagueClient.exe",
+    "LeagueClientUx.exe",
+    "LeagueClientUxRender.exe",
+    "League of Legends.exe",
+    "VALORANT-Win64-Shipping.exe",
+];
+
+const GAME_PROCESSES: [(&str, &str); 3] = [
+    ("VALORANT-Win64-Shipping.exe", "VALORANT"),
+    ("League of Legends.exe", "League of Legends"),
+    ("LeagueClient.exe", "League Client"),
+];
 
 // Guards against premature blur-destroy while the taskbar still holds focus on spawn
 static WINDOW_HAS_FOCUSED: AtomicBool = AtomicBool::new(false);
 // Prevents a tray click from immediately reopening the popup right after blur destroyed it
 static LAST_BLUR_DESTROY: Mutex<Option<Instant>> = Mutex::new(None);
+// Prevents overlapping switch / new-login operations from racing on Riot files
+static SWITCH_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+struct SwitchGuard;
+
+impl SwitchGuard {
+    fn acquire() -> Result<Self, String> {
+        if SWITCH_IN_PROGRESS
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return Err("Another account switch is already in progress.".into());
+        }
+        Ok(Self)
+    }
+}
+
+impl Drop for SwitchGuard {
+    fn drop(&mut self) {
+        SWITCH_IN_PROGRESS.store(false, Ordering::SeqCst);
+    }
+}
+
+fn show_error_dialog(title: &str, message: &str) {
+    let title_w: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+    let msg_w: Vec<u16> = message.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        MessageBoxW(
+            ptr::null_mut(),
+            msg_w.as_ptr(),
+            title_w.as_ptr(),
+            MB_OK | MB_ICONERROR | MB_TOPMOST | MB_SETFOREGROUND,
+        );
+    }
+}
 
 // --- Windows DPAPI Encryption ---
 
@@ -358,23 +419,23 @@ fn is_windows_reserved_name(name: &str) -> bool {
 }
 
 fn sanitize_alias(raw: &str) -> Result<String, String> {
-    let cleaned: String = raw
-        .trim()
-        .chars()
-        .filter(|c| {
-            !c.is_control()
-                && !matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
-        })
-        .collect();
-
-    let cleaned = cleaned.trim().trim_end_matches(['.', ' ']).to_string();
-    if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
-        return Err("Account name cannot be empty or contain only invalid characters.".into());
+    let trimmed = raw.trim().trim_end_matches(['.', ' ']);
+    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+        return Err("Account name cannot be empty.".into());
     }
-    if is_windows_reserved_name(&cleaned) {
-        return Err(format!("'{}' is a reserved Windows name.", cleaned));
+    if trimmed.chars().count() > MAX_ALIAS_LEN {
+        return Err(format!("Account name must be {} characters or fewer.", MAX_ALIAS_LEN));
     }
-    Ok(cleaned)
+    if trimmed.chars().any(|c| {
+        c.is_control()
+            || matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+    }) {
+        return Err("Account name cannot contain \\ / : * ? \" < > | or control characters.".into());
+    }
+    if is_windows_reserved_name(trimmed) {
+        return Err(format!("'{}' is a reserved Windows name.", trimmed));
+    }
+    Ok(trimmed.to_string())
 }
 
 fn resolve_profile_path(dir: &Path, alias: &str) -> Result<PathBuf, String> {
@@ -456,42 +517,159 @@ fn get_riot_settings_path() -> Result<PathBuf, String> {
         .join("RiotGamesPrivateSettings.yaml"))
 }
 
-fn get_riot_client_exe() -> Result<String, String> {
-    let program_data = env::var("PROGRAMDATA").map_err(|e| e.to_string())?;
-    let installs_path = PathBuf::from(program_data)
-        .join("Riot Games")
-        .join("RiotClientInstalls.json");
-
-    let content = fs::read_to_string(&installs_path)
-        .map_err(|_| "Could not find RiotClientInstalls.json".to_string())?;
-    let json: serde_json::Value = serde_json::from_str(&content).map_err(|e| e.to_string())?;
-
-    json["rc_default"]
-        .as_str()
-        .or_else(|| json["rc_live"].as_str())
-        .map(String::from)
-        .ok_or_else(|| "Riot Client path not found in RiotClientInstalls.json".to_string())
+fn extract_riot_exe_candidates(json: &Value) -> Vec<String> {
+    let mut candidates = Vec::new();
+    for key in ["rc_default", "rc_live", "rc_beta", "rc_esports"] {
+        if let Some(path) = json.get(key).and_then(|v| v.as_str()) {
+            let trimmed = path.trim();
+            if !trimmed.is_empty() && !candidates.iter().any(|c| c == trimmed) {
+                candidates.push(trimmed.to_string());
+            }
+        }
+    }
+    candidates
 }
 
-fn kill_riot_processes() {
-    // Intentionally excludes vgc.exe (Vanguard) so a PC reboot is never required
-    const TARGETS: [&str; 5] = [
-        "RiotClientServices.exe",
-        "RiotClientUx.exe",
-        "RiotClientUxRender.exe",
-        "LeagueClient.exe",
-        "VALORANT-Win64-Shipping.exe",
-    ];
+fn default_riot_client_paths() -> Vec<PathBuf> {
+    let mut paths = vec![PathBuf::from(
+        r"C:\Riot Games\Riot Client\RiotClientServices.exe",
+    )];
+    for var in ["PROGRAMFILES", "PROGRAMFILES(X86)"] {
+        if let Ok(base) = env::var(var) {
+            paths.push(
+                PathBuf::from(base)
+                    .join("Riot Games")
+                    .join("Riot Client")
+                    .join("RiotClientServices.exe"),
+            );
+        }
+    }
+    paths
+}
 
-    for proc_name in TARGETS {
-        let _ = Command::new("taskkill")
-            .args(["/F", "/IM", proc_name])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output();
+fn get_riot_client_exe() -> Result<String, String> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+
+    if let Ok(program_data) = env::var("PROGRAMDATA") {
+        let installs_path = PathBuf::from(program_data)
+            .join("Riot Games")
+            .join("RiotClientInstalls.json");
+        if let Ok(content) = fs::read_to_string(&installs_path) {
+            if let Ok(json) = serde_json::from_str::<Value>(&content) {
+                for path in extract_riot_exe_candidates(&json) {
+                    candidates.push(PathBuf::from(path));
+                }
+            }
+        }
     }
 
-    // Allow Windows to release file locks on RiotGamesPrivateSettings.yaml
-    thread::sleep(Duration::from_millis(600));
+    candidates.extend(default_riot_client_paths());
+
+    for path in candidates {
+        if path.is_file() {
+            return Ok(path.to_string_lossy().to_string());
+        }
+    }
+
+    Err("Could not find RiotClientServices.exe. Make sure Riot Client is installed.".into())
+}
+
+fn parse_tasklist_csv(output: &str) -> HashSet<String> {
+    let mut running = HashSet::new();
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix('"') {
+            if let Some(end_quote) = rest.find('"') {
+                let name = &rest[..end_quote];
+                if !name.is_empty() {
+                    running.insert(name.to_ascii_lowercase());
+                }
+            }
+        }
+    }
+    running
+}
+
+fn list_running_processes() -> Result<HashSet<String>, String> {
+    let output = Command::new("tasklist")
+        .args(["/FO", "CSV", "/NH"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| format!("Failed to inspect running processes: {}", e))?;
+
+    if !output.status.success() {
+        return Err("Failed to query running processes.".into());
+    }
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    Ok(parse_tasklist_csv(&stdout))
+}
+
+fn find_running_games(running: &HashSet<String>) -> Vec<String> {
+    let mut games = Vec::new();
+    for (exe, label) in GAME_PROCESSES {
+        if running.contains(&exe.to_ascii_lowercase()) && !games.iter().any(|g| g == label) {
+            games.push(label.to_string());
+        }
+    }
+    games
+}
+
+fn find_running_riot_processes(running: &HashSet<String>) -> Vec<&'static str> {
+    RIOT_PROCESSES
+        .into_iter()
+        .filter(|name| running.contains(&name.to_ascii_lowercase()))
+        .collect()
+}
+
+fn kill_riot_processes() -> Result<(), String> {
+    let running = list_running_processes()?;
+    let to_kill = find_running_riot_processes(&running);
+    if to_kill.is_empty() {
+        return Ok(());
+    }
+
+    let mut access_denied = false;
+    for proc_name in to_kill {
+        if let Ok(output) = Command::new("taskkill")
+            .args(["/F", "/IM", proc_name])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+        {
+            if !output.status.success() {
+                let stderr = String::from_utf8_lossy(&output.stderr).to_ascii_lowercase();
+                if stderr.contains("access") || stderr.contains("denied") {
+                    access_denied = true;
+                }
+            }
+        }
+    }
+
+    let deadline = Instant::now() + PROCESS_EXIT_TIMEOUT;
+    loop {
+        thread::sleep(PROCESS_POLL_INTERVAL);
+        let still_running = list_running_processes()
+            .map(|set| find_running_riot_processes(&set))
+            .unwrap_or_default();
+
+        if still_running.is_empty() {
+            return Ok(());
+        }
+
+        if Instant::now() >= deadline {
+            let names = still_running.join(", ");
+            if access_denied {
+                return Err(format!(
+                    "Could not close {} (Access Denied). It may be running as Administrator—close it manually or run Repugnant as Administrator.",
+                    names
+                ));
+            }
+            return Err(format!(
+                "Could not close {}. It may be running as Administrator or still shutting down—close it manually and try again.",
+                names
+            ));
+        }
+    }
 }
 
 /// Saves the live Riot YAML back over the currently active profile to keep rotated tokens fresh.
@@ -612,7 +790,14 @@ fn toggle_popup_window(app: &AppHandle) {
 
 // --- Core Switch Logic ---
 
-fn switch_account_internal(alias: &str) -> Result<String, String> {
+enum SwitchOutcome {
+    Done(String),
+    GameRunning(Vec<String>),
+}
+
+fn switch_account_internal(alias: &str, allow_kill_game: bool) -> Result<SwitchOutcome, String> {
+    let _guard = SwitchGuard::acquire()?;
+
     let dir = get_profiles_dir()?;
     let target_profile = resolve_profile_path(&dir, alias)?;
     if !target_profile.exists() {
@@ -628,7 +813,16 @@ fn switch_account_internal(alias: &str) -> Result<String, String> {
     let riot_yaml = get_riot_settings_path()?;
     let riot_exe = get_riot_client_exe()?;
 
-    kill_riot_processes();
+    if !allow_kill_game {
+        if let Ok(running) = list_running_processes() {
+            let games = find_running_games(&running);
+            if !games.is_empty() {
+                return Ok(SwitchOutcome::GameRunning(games));
+            }
+        }
+    }
+
+    kill_riot_processes()?;
     backup_active_session(&riot_yaml, Some(alias));
 
     write_atomic(&riot_yaml, &decrypted_yaml)
@@ -640,7 +834,38 @@ fn switch_account_internal(alias: &str) -> Result<String, String> {
         .spawn()
         .map_err(|e| format!("Failed to launch Riot Client: {}", e))?;
 
-    Ok(format!("Switched to '{}'", alias))
+    Ok(SwitchOutcome::Done(format!("Switched to '{}'", alias)))
+}
+
+fn new_login_internal(allow_kill_game: bool) -> Result<SwitchOutcome, String> {
+    let _guard = SwitchGuard::acquire()?;
+
+    let riot_yaml = get_riot_settings_path()?;
+    let riot_exe = get_riot_client_exe()?;
+
+    if !allow_kill_game {
+        if let Ok(running) = list_running_processes() {
+            let games = find_running_games(&running);
+            if !games.is_empty() {
+                return Ok(SwitchOutcome::GameRunning(games));
+            }
+        }
+    }
+
+    kill_riot_processes()?;
+    backup_active_session(&riot_yaml, None);
+
+    if riot_yaml.exists() {
+        fs::remove_file(&riot_yaml).map_err(|e| format!("Failed to clear session: {}", e))?;
+    }
+
+    write_active_account(None);
+
+    Command::new(&riot_exe)
+        .spawn()
+        .map_err(|e| format!("Failed to launch Riot Client: {}", e))?;
+
+    Ok(SwitchOutcome::Done("Ready for new login".into()))
 }
 
 // --- Tauri Commands ---
@@ -706,32 +931,54 @@ fn save_account(app: AppHandle, alias: String, overwrite: Option<bool>) -> Resul
 }
 
 #[tauri::command]
-fn switch_account(app: AppHandle, alias: String) -> Result<String, String> {
-    let res = switch_account_internal(&alias)?;
-    refresh_tray_menu(&app);
-    Ok(res)
+async fn switch_account(
+    app: AppHandle,
+    alias: String,
+    force: Option<bool>,
+) -> Result<Value, String> {
+    let allow_kill_game = force.unwrap_or(false);
+    let alias_for_task = alias.clone();
+    let outcome = tauri::async_runtime::spawn_blocking(move || {
+        switch_account_internal(&alias_for_task, allow_kill_game)
+    })
+    .await
+    .map_err(|e| format!("Switch task failed: {}", e))??;
+
+    match outcome {
+        SwitchOutcome::GameRunning(games) => Ok(json!({
+            "status": "game_running",
+            "games": games,
+        })),
+        SwitchOutcome::Done(message) => {
+            refresh_tray_menu(&app);
+            Ok(json!({
+                "status": "switched",
+                "message": message,
+            }))
+        }
+    }
 }
 
 #[tauri::command]
-fn new_login(app: AppHandle) -> Result<String, String> {
-    let riot_yaml = get_riot_settings_path()?;
-    let riot_exe = get_riot_client_exe()?;
+async fn new_login(app: AppHandle, force: Option<bool>) -> Result<Value, String> {
+    let allow_kill_game = force.unwrap_or(false);
+    let outcome = tauri::async_runtime::spawn_blocking(move || new_login_internal(allow_kill_game))
+        .await
+        .map_err(|e| format!("New login task failed: {}", e))??;
 
-    kill_riot_processes();
-    backup_active_session(&riot_yaml, None);
-
-    if riot_yaml.exists() {
-        fs::remove_file(&riot_yaml).map_err(|e| format!("Failed to clear session: {}", e))?;
+    match outcome {
+        SwitchOutcome::GameRunning(games) => Ok(json!({
+            "status": "game_running",
+            "games": games,
+        })),
+        SwitchOutcome::Done(message) => {
+            refresh_tray_menu(&app);
+            Ok(json!({
+                "status": "ready",
+                "message": message,
+            }))
+        }
     }
-
-    write_active_account(None);
-    refresh_tray_menu(&app);
-
-    Command::new(&riot_exe)
-        .spawn()
-        .map_err(|e| format!("Failed to launch Riot Client: {}", e))?;
-
-    Ok("Ready for new login".into())
 }
 
 #[tauri::command]
@@ -795,8 +1042,7 @@ pub fn run() {
         .setup(|app| {
             let menu = build_tray_menu(app.handle())?;
 
-            TrayIconBuilder::with_id(TRAY_ID)
-                .icon(app.default_window_icon().unwrap().clone())
+            let mut tray_builder = TrayIconBuilder::with_id(TRAY_ID)
                 .menu(&menu)
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| {
@@ -804,8 +1050,27 @@ pub fn run() {
                     if id == "quit" {
                         app.exit(0);
                     } else if let Some(alias) = id.strip_prefix("switch:") {
-                        let _ = switch_account_internal(alias);
-                        refresh_tray_menu(app);
+                        let alias = alias.to_string();
+                        let app_handle = app.clone();
+                        thread::spawn(move || {
+                            match switch_account_internal(&alias, false) {
+                                Ok(SwitchOutcome::Done(_)) => {
+                                    refresh_tray_menu(&app_handle);
+                                }
+                                Ok(SwitchOutcome::GameRunning(games)) => {
+                                    show_error_dialog(
+                                        "Repugnant — Game Running",
+                                        &format!(
+                                            "{} is currently running.\n\nClose the game first, or open Repugnant's popup window to confirm switching anyway.",
+                                            games.join(", ")
+                                        ),
+                                    );
+                                }
+                                Err(err) => {
+                                    show_error_dialog("Repugnant — Switch Failed", &err);
+                                }
+                            }
+                        });
                     }
                 })
                 .on_tray_icon_event(|tray, event| {
@@ -826,8 +1091,13 @@ pub fn run() {
                             toggle_popup_window(&handle);
                         });
                     }
-                })
-                .build(app)?;
+                });
+
+            if let Some(icon) = app.default_window_icon() {
+                tray_builder = tray_builder.icon(icon.clone());
+            }
+
+            tray_builder.build(app)?;
 
             Ok(())
         })
@@ -893,16 +1163,19 @@ mod tests {
     }
 
     #[test]
-    fn sanitize_alias_filters_and_rejects_reserved() {
-        assert_eq!(sanitize_alias("  Main/Alt  ").unwrap(), "MainAlt");
+    fn sanitize_alias_rejects_invalid_and_reserved() {
+        assert_eq!(sanitize_alias("  Main Account  ").unwrap(), "Main Account");
         assert_eq!(sanitize_alias("Acc... ").unwrap(), "Acc");
-        assert_eq!(sanitize_alias("A\0B\nC").unwrap(), "ABC");
+        assert!(sanitize_alias("Main/Alt").is_err());
+        assert!(sanitize_alias("Main\\Alt").is_err());
+        assert!(sanitize_alias("A\0B").is_err());
         assert!(sanitize_alias("   ").is_err());
         assert!(sanitize_alias("///").is_err());
         assert!(sanitize_alias("..").is_err());
         assert!(sanitize_alias("CON").is_err());
         assert!(sanitize_alias("nul.yaml").is_err());
         assert!(sanitize_alias("com1").is_err());
+        assert!(sanitize_alias(&"a".repeat(MAX_ALIAS_LEN + 1)).is_err());
     }
 
     #[test]
@@ -1048,5 +1321,53 @@ private-settings:
         assert_eq!(fs::read(&new_path).unwrap(), data);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tasklist_parsing_and_vanguard_exclusion() {
+        let sample = "\
+\"System Idle Process\",\"0\",\"Services\",\"0\",\"8 K\"
+\"RiotClientServices.exe\",\"1234\",\"Console\",\"1\",\"120,000 K\"
+\"VALORANT-Win64-Shipping.exe\",\"5678\",\"Console\",\"1\",\"2,100,000 K\"
+\"vgc.exe\",\"999\",\"Services\",\"0\",\"40,000 K\"
+\"vgtray.exe\",\"1001\",\"Console\",\"1\",\"15,000 K\"
+";
+        let running = parse_tasklist_csv(sample);
+        assert!(running.contains("riotclientservices.exe"));
+        assert!(running.contains("vgc.exe"));
+
+        let riot = find_running_riot_processes(&running);
+        assert!(riot.contains(&"RiotClientServices.exe"));
+        assert!(riot.contains(&"VALORANT-Win64-Shipping.exe"));
+        assert!(!riot.iter().any(|p| p.eq_ignore_ascii_case("vgc.exe")));
+        assert!(!riot.iter().any(|p| p.eq_ignore_ascii_case("vgtray.exe")));
+
+        let games = find_running_games(&running);
+        assert_eq!(games, vec!["VALORANT"]);
+    }
+
+    #[test]
+    fn extract_riot_exe_candidates_orders_and_deduplicates() {
+        let json = json!({
+            "rc_default": "C:\\Riot\\RiotClientServices.exe",
+            "rc_live": "C:\\Riot\\RiotClientServices.exe",
+            "rc_beta": "D:\\RiotBeta\\RiotClientServices.exe",
+            "rc_esports": "   "
+        });
+        assert_eq!(
+            extract_riot_exe_candidates(&json),
+            vec![
+                "C:\\Riot\\RiotClientServices.exe".to_string(),
+                "D:\\RiotBeta\\RiotClientServices.exe".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn switch_guard_blocks_concurrent_acquisition() {
+        let guard = SwitchGuard::acquire().unwrap();
+        assert!(SwitchGuard::acquire().is_err());
+        drop(guard);
+        assert!(SwitchGuard::acquire().is_ok());
     }
 }

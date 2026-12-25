@@ -9,14 +9,21 @@ const toastEl = document.getElementById("toast");
 
 const modalOverlay = document.getElementById("modal-overlay");
 const modalTitle = document.getElementById("modal-title");
+const modalDescription = document.getElementById("modal-description");
 const modalInput = document.getElementById("modal-input");
 const modalCancel = document.getElementById("modal-cancel");
 const modalConfirm = document.getElementById("modal-confirm");
 
 let toastTimer;
 let draggedAlias = null;
+let isBusy = false;
 
 // --- UI Helpers ---
+
+function setBusy(busy) {
+  isBusy = busy;
+  appEl.classList.toggle("busy", busy);
+}
 
 function showToast(msg, { duration = 2500, isWarning = false } = {}) {
   toastEl.textContent = msg;
@@ -35,6 +42,7 @@ function applyTheme(theme) {
 
 function openModal({
   title,
+  description = "",
   defaultValue = "",
   confirmText = "Save",
   showInput = true,
@@ -42,6 +50,8 @@ function openModal({
 }) {
   return new Promise((resolve) => {
     modalTitle.textContent = title;
+    modalDescription.textContent = description;
+    modalDescription.classList.toggle("hidden", !description);
     modalConfirm.textContent = confirmText;
     modalConfirm.classList.toggle("danger", destructive);
     modalInput.value = defaultValue;
@@ -133,12 +143,35 @@ function createAccountCard(alias, isActive) {
   card.querySelector(".tag").textContent = isActive ? "Active session" : "Click to switch";
 
   card.addEventListener("click", async () => {
+    if (isBusy) return;
+    setBusy(true);
     try {
-      showToast(`Switching to ${alias}...`);
-      await invoke("switch_account", { alias });
+      showToast(`Switching to ${alias}...`, { duration: 10000 });
+      let res = await invoke("switch_account", { alias, force: false });
+      if (res.status === "game_running") {
+        setBusy(false);
+        const games = (res.games || []).join(", ");
+        const confirmed = await openModal({
+          title: "Game Currently Running",
+          description: `${games} is running. Switching now will force-close it and could cause an AFK or dodge penalty.`,
+          confirmText: "Close & Switch",
+          showInput: false,
+          destructive: true,
+        });
+        if (!confirmed) {
+          showToast("Switch cancelled");
+          return;
+        }
+        setBusy(true);
+        showToast(`Closing game & switching to ${alias}...`, { duration: 10000 });
+        res = await invoke("switch_account", { alias, force: true });
+      }
+      showToast(res.message || `Switched to '${alias}'`);
       await loadAccounts();
     } catch (err) {
-      showToast(String(err));
+      showToast(String(err), { duration: 5000, isWarning: true });
+    } finally {
+      setBusy(false);
     }
   });
 
@@ -239,7 +272,10 @@ async function loadAccounts() {
     listEl.innerHTML = "";
 
     if (accounts.length === 0) {
-      listEl.innerHTML = `<p style="color:var(--text-muted);font-size:13px;text-align:center;margin-top:20px;">No saved accounts yet.</p>`;
+      const empty = document.createElement("p");
+      empty.className = "empty-state";
+      empty.textContent = "No saved accounts yet.";
+      listEl.appendChild(empty);
       return;
     }
 
@@ -294,12 +330,35 @@ addBtn.addEventListener("click", async () => {
 });
 
 newLoginBtn.addEventListener("click", async () => {
+  if (isBusy) return;
+  setBusy(true);
   try {
-    showToast("Opening fresh Riot login...");
-    await invoke("new_login");
+    showToast("Opening fresh Riot login...", { duration: 10000 });
+    let res = await invoke("new_login", { force: false });
+    if (res.status === "game_running") {
+      setBusy(false);
+      const games = (res.games || []).join(", ");
+      const confirmed = await openModal({
+        title: "Game Currently Running",
+        description: `${games} is running. Starting a new login will force-close it and could cause an AFK or dodge penalty.`,
+        confirmText: "Close & Continue",
+        showInput: false,
+        destructive: true,
+      });
+      if (!confirmed) {
+        showToast("New login cancelled");
+        return;
+      }
+      setBusy(true);
+      showToast("Closing game & opening fresh login...", { duration: 10000 });
+      res = await invoke("new_login", { force: true });
+    }
+    showToast(res.message || "Ready for new login");
     await loadAccounts();
   } catch (err) {
-    showToast(String(err));
+    showToast(String(err), { duration: 5000, isWarning: true });
+  } finally {
+    setBusy(false);
   }
 });
 
