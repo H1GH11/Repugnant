@@ -2675,13 +2675,15 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "repugnant"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde_json",
  "tauri",
  "tauri-build",
  "tauri-plugin-positioner",
  "tauri-plugin-single-instance",
+ "webview2-com",
+ "windows-core",
  "windows-sys 0.59.0",
 ]
 

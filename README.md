@@ -3,14 +3,12 @@
 A lightweight Windows system tray app for fast Riot Client account switching, built with Tauri v2 (Rust + HTML/CSS/JS).
 
 ## Features
-- **Low Idle RAM (~5–10 MB):** Destroys the WebView when closed and recreates it on demand.
-- **DPAPI Encrypted Sessions:** Saved `RiotGamesPrivateSettings.yaml` tokens are encrypted per Windows user account with atomic writes and corruption checks.
-- **Vanguard-Safe:** Only swaps session files while Riot Client is closed—never touches `vgc.exe` or game memory.
-- **Game-Running Guard:** Warns before force-closing VALORANT, League of Legends, or League Client (and blocks accidental one-click tray switches mid-game).
-- **Quick-Switch Tray Menu:** Right-click the tray icon to switch accounts in your custom order without opening the popup UI.
-- **Account Metadata:** Add optional tags (e.g. `Main`, `Ranked`, `Alt`), see relative last-used times, and optionally auto-launch **VALORANT** or **League of Legends** per account.
-- **Offline & Strict CSP:** Uses native Windows fonts with no external network requests and a strict Content Security Policy.
-- **Themes & Shortcuts:** Follows your Windows light/dark theme (`system` → `light` → `dark`), press `1`–`9` to quick-switch, and `Escape` to close the popup.
+- **Instant Account Switching:** Open the tray popup or right-click the tray icon to swap Riot accounts in seconds.
+- **Vanguard-Safe:** Only swaps session files while Riot Client is closed—never touches Vanguard or game memory.
+- **Secure & Local:** Saved sessions stay on your PC and are encrypted to your Windows user account.
+- **Per-Account Tags & Auto-Launch:** Label accounts (e.g. `Main`, `Ranked`, `Alt`), drag to reorder, and optionally launch **VALORANT** or **League of Legends** automatically when switching.
+- **Lightweight & Offline:** Runs quietly in the system tray with an optional **Start with Windows** toggle and no external network requests.
+- **Themes & Shortcuts:** Follows your Windows light/dark theme (`system` → `light` → `dark`), press `1`–`9` to quick-switch, and `Escape` to close.
 
 ## Usage
 

@@ -1,4 +1,5 @@
 const { invoke } = window.__TAURI__.core;
+const { listen } = window.__TAURI__.event;
 
 const appEl = document.querySelector(".app");
 const listEl = document.getElementById("account-list");
@@ -43,9 +44,22 @@ let draggedAlias = null;
 let isBusy = false;
 let currentThemePref = "system";
 let currentAccounts = [];
+let lastStateSignature = "";
+let activeModalCancel = null;
 let didMigrateLegacyPrefs = false;
 
 // --- UI Helpers ---
+
+function replayPopupAnimation() {
+  appEl.classList.remove("animate-in");
+  void appEl.offsetWidth;
+  appEl.classList.add("animate-in");
+}
+
+function hideToast() {
+  clearTimeout(toastTimer);
+  toastEl.classList.add("hidden");
+}
 
 function setBusy(busy) {
   isBusy = busy;
@@ -161,6 +175,7 @@ function openModal({
     };
 
     const cleanup = (result) => {
+      activeModalCancel = null;
       modalOverlay.classList.add("hidden");
       modalConfirm.classList.remove("danger");
       modalConfirm.onclick = null;
@@ -170,6 +185,7 @@ function openModal({
       resolve(result);
     };
 
+    activeModalCancel = () => cleanup(null);
     document.addEventListener("keydown", onKeyDown);
     modalOverlay.addEventListener("click", onOverlayClick);
     modalConfirm.onclick = () => cleanup(getResult());
@@ -183,8 +199,11 @@ async function migrateLegacyLocalStorage(state) {
   if (didMigrateLegacyPrefs) return false;
   didMigrateLegacyPrefs = true;
 
-  let changed = false;
   const legacyOrderRaw = localStorage.getItem("accountOrder");
+  const legacyTheme = localStorage.getItem("theme");
+  if (!legacyOrderRaw && !legacyTheme) return false;
+
+  let changed = false;
   if ((!state.accountOrder || state.accountOrder.length === 0) && legacyOrderRaw) {
     try {
       const legacyOrder = JSON.parse(legacyOrderRaw);
@@ -198,7 +217,6 @@ async function migrateLegacyLocalStorage(state) {
     localStorage.removeItem("accountOrder");
   }
 
-  const legacyTheme = localStorage.getItem("theme");
   if (state.theme === "system" && (legacyTheme === "light" || legacyTheme === "dark")) {
     await invoke("set_theme", { theme: legacyTheme });
     applyTheme(legacyTheme);
@@ -429,32 +447,52 @@ function createAccountCard(account, index) {
   return card;
 }
 
+function renderState(state, { force = false } = {}) {
+  applyTheme(state.theme || "system");
+  unsavedBanner.classList.toggle("hidden", !state.hasUnsavedSession);
+
+  const signature = JSON.stringify({
+    accounts: state.accounts || [],
+    hasUnsavedSession: !!state.hasUnsavedSession,
+  });
+
+  if (!force && signature === lastStateSignature) {
+    // Update relative timestamps in place without rebuilding the DOM
+    const subtitleEls = listEl.querySelectorAll(".account-card .tag");
+    currentAccounts.forEach((account, idx) => {
+      if (subtitleEls[idx]) {
+        subtitleEls[idx].textContent = buildSubtitle(account);
+      }
+    });
+    return;
+  }
+
+  lastStateSignature = signature;
+  currentAccounts = state.accounts || [];
+  listEl.innerHTML = "";
+
+  if (currentAccounts.length === 0) {
+    const empty = document.createElement("p");
+    empty.className = "empty-state";
+    empty.textContent = "No saved accounts yet.";
+    listEl.appendChild(empty);
+    return;
+  }
+
+  const fragment = document.createDocumentFragment();
+  currentAccounts.forEach((account, index) => {
+    fragment.appendChild(createAccountCard(account, index));
+  });
+  listEl.appendChild(fragment);
+}
+
 async function loadAccounts() {
   try {
     let state = await invoke("get_state");
     if (await migrateLegacyLocalStorage(state)) {
       state = await invoke("get_state");
     }
-
-    applyTheme(state.theme || "system");
-    unsavedBanner.classList.toggle("hidden", !state.hasUnsavedSession);
-
-    currentAccounts = state.accounts || [];
-    listEl.innerHTML = "";
-
-    if (currentAccounts.length === 0) {
-      const empty = document.createElement("p");
-      empty.className = "empty-state";
-      empty.textContent = "No saved accounts yet.";
-      listEl.appendChild(empty);
-      return;
-    }
-
-    const fragment = document.createDocumentFragment();
-    currentAccounts.forEach((account, index) => {
-      fragment.appendChild(createAccountCard(account, index));
-    });
-    listEl.appendChild(fragment);
+    renderState(state);
   } catch {
     showToast("Failed to load accounts", { duration: 4000, isWarning: true });
   }
@@ -540,5 +578,29 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
-applyTheme("system");
-loadAccounts();
+// Sync instantly when the pre-warmed window is shown again
+listen("popup-shown", (event) => {
+  if (!isBusy) {
+    hideToast();
+    if (activeModalCancel) activeModalCancel();
+  }
+  if (event.payload) {
+    renderState(event.payload);
+  } else {
+    loadAccounts();
+  }
+  replayPopupAnimation();
+});
+
+// Hydrate from pre-injected state on initial load (avoids an extra startup IPC call)
+if (window.__INITIAL_STATE__) {
+  const initialState = window.__INITIAL_STATE__;
+  delete window.__INITIAL_STATE__;
+  renderState(initialState, { force: true });
+  migrateLegacyLocalStorage(initialState).then((changed) => {
+    if (changed) loadAccounts();
+  });
+} else {
+  applyTheme("system");
+  loadAccounts();
+}
