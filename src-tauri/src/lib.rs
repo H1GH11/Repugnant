@@ -1,3 +1,4 @@
+mod autostart;
 mod crypto;
 mod profiles;
 mod riot;
@@ -18,14 +19,13 @@ use serde_json::{json, Value};
 use std::fs;
 use tauri::{AppHandle, Manager, RunEvent, WindowEvent};
 use tray::{
-    destroy_popup_window, handle_window_blur, mark_window_focused, refresh_tray_menu, setup_tray,
+    handle_window_blur, hide_popup_window, mark_window_focused, refresh_tray_menu, setup_tray,
     toggle_popup_window,
 };
 
-// --- Tauri Commands ---
+// --- Shared State Builder ---
 
-#[tauri::command]
-fn get_state() -> Result<Value, String> {
+pub fn build_state_value() -> Result<Value, String> {
     let dir = get_profiles_dir()?;
     let config = load_config();
     let active = read_active_account();
@@ -37,6 +37,13 @@ fn get_state() -> Result<Value, String> {
         "accountOrder": config.account_order,
         "hasUnsavedSession": has_unsaved_riot_session(),
     }))
+}
+
+// --- Tauri Commands ---
+
+#[tauri::command]
+fn get_state() -> Result<Value, String> {
+    build_state_value()
 }
 
 #[tauri::command]
@@ -240,7 +247,7 @@ fn set_theme(theme: String) -> Result<String, String> {
 
 #[tauri::command]
 fn close_popup(app: AppHandle) {
-    destroy_popup_window(&app);
+    hide_popup_window(&app);
 }
 
 #[tauri::command]
@@ -263,7 +270,7 @@ pub fn run() {
         .on_window_event(|window, event| match event {
             WindowEvent::CloseRequested { api, .. } => {
                 api.prevent_close();
-                destroy_popup_window(window.app_handle());
+                hide_popup_window(window.app_handle());
             }
             WindowEvent::Focused(true) => {
                 mark_window_focused();

@@ -11,8 +11,9 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 // Prevents black console windows from flashing when running taskkill / tasklist
 pub const CREATE_NO_WINDOW: u32 = 0x08000000;
@@ -38,8 +39,16 @@ pub const GAME_PROCESSES: [(&str, &str); 3] = [
     ("LeagueClient.exe", "League Client"),
 ];
 
+struct UnsavedCheckCache {
+    mtime: Option<SystemTime>,
+    len: u64,
+    has_session: bool,
+}
+
 // Prevents overlapping switch / new-login operations from racing on Riot files
 static SWITCH_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
+// Avoids re-reading & parsing RiotGamesPrivateSettings.yaml on every popup open
+static UNSAVED_CHECK_CACHE: Mutex<Option<UnsavedCheckCache>> = Mutex::new(None);
 
 pub struct SwitchGuard;
 
@@ -220,10 +229,36 @@ pub fn has_unsaved_riot_session() -> bool {
     let Ok(path) = get_riot_settings_path() else {
         return false;
     };
-    let Ok(bytes) = fs::read(path) else {
+    let Ok(meta) = fs::metadata(&path) else {
+        if let Ok(mut guard) = UNSAVED_CHECK_CACHE.lock() {
+            *guard = None;
+        }
         return false;
     };
-    has_persisted_session(&bytes)
+
+    let mtime = meta.modified().ok();
+    let len = meta.len();
+
+    if let Ok(guard) = UNSAVED_CHECK_CACHE.lock()
+        && let Some(ref cached) = *guard
+        && cached.mtime == mtime
+        && cached.len == len
+    {
+        return cached.has_session;
+    }
+
+    let Ok(bytes) = fs::read(&path) else {
+        return false;
+    };
+    let has_session = has_persisted_session(&bytes);
+    if let Ok(mut guard) = UNSAVED_CHECK_CACHE.lock() {
+        *guard = Some(UnsavedCheckCache {
+            mtime,
+            len,
+            has_session,
+        });
+    }
+    has_session
 }
 
 // --- Riot Client Path & Process Management ---
